@@ -170,6 +170,12 @@ func SetValue(cfg *Config, key, rawVal string) error {
 			return err
 		}
 		next.Memory.Privacy.RedactSecrets = v
+	case "memory.privacy.exclude_sensitive":
+		v, err := parseBool()
+		if err != nil {
+			return err
+		}
+		next.Memory.Privacy.ExcludeSensitive = v
 	case "memory.privacy.max_command_length":
 		v, err := parseInt()
 		if err != nil {

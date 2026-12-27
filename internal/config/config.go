@@ -88,6 +88,7 @@ type MemoryStorageConfig struct {
 // MemoryPrivacyConfig controls secret redaction, command truncation, and exclusions.
 type MemoryPrivacyConfig struct {
 	RedactSecrets    bool     `json:"redact_secrets,omitempty"`
+	ExcludeSensitive bool     `json:"exclude_sensitive,omitempty"`
 	MaxCommandLength int      `json:"max_command_length,omitempty"`
 	ExcludePatterns  []string `json:"exclude_patterns,omitempty"`
 }
@@ -184,6 +185,7 @@ func Default() Config {
 			},
 			Privacy: MemoryPrivacyConfig{
 				RedactSecrets:    true,
+				ExcludeSensitive: false,
 				MaxCommandLength: 4096,
 			},
 			Retention: MemoryRetentionConfig{
@@ -521,6 +523,11 @@ func SettingsDocs() []SettingDoc {
 			Key:         "memory.privacy.redact_secrets",
 			Description: "Redact detected secret values from captured commands before storage.",
 			Default:     "true",
+		},
+		{
+			Key:         "memory.privacy.exclude_sensitive",
+			Description: "Drop commands completely instead of storing redacted versions when secrets are detected.",
+			Default:     "false",
 		},
 		{
 			Key:         "memory.privacy.max_command_length",

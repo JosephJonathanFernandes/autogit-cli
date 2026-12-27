@@ -37,7 +37,7 @@ func TestDefaultIsValid(t *testing.T) {
 	if cfg.Memory.Storage.Type != "sqlite" {
 		t.Fatalf("expected Memory.Storage.Type=\"sqlite\", got %q", cfg.Memory.Storage.Type)
 	}
-	if !cfg.Memory.Privacy.RedactSecrets || cfg.Memory.Privacy.MaxCommandLength != 4096 {
+	if !cfg.Memory.Privacy.RedactSecrets || cfg.Memory.Privacy.ExcludeSensitive || cfg.Memory.Privacy.MaxCommandLength != 4096 {
 		t.Fatalf("unexpected default Memory.Privacy: %+v", cfg.Memory.Privacy)
 	}
 	if cfg.Memory.Retention.Enabled || cfg.Memory.Retention.MaxAgeDays != 0 {
@@ -354,6 +354,12 @@ func TestSetValueValidAndInvalid(t *testing.T) {
 	}
 	if cfg.Memory.Privacy.RedactSecrets {
 		t.Fatal("expected Memory.Privacy.RedactSecrets false")
+	}
+	if err := SetValue(&cfg, "memory.privacy.exclude_sensitive", "true"); err != nil {
+		t.Fatalf("SetValue memory.privacy.exclude_sensitive failed: %v", err)
+	}
+	if !cfg.Memory.Privacy.ExcludeSensitive {
+		t.Fatal("expected Memory.Privacy.ExcludeSensitive true")
 	}
 	if err := SetValue(&cfg, "memory.privacy.max_command_length", "2048"); err != nil {
 		t.Fatalf("SetValue memory.privacy.max_command_length failed: %v", err)
