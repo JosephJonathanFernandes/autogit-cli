@@ -26,6 +26,7 @@ type RepoStatus struct {
 	Valid      bool
 	Branch     string
 	Running    bool
+	Paused     bool
 	PID        int
 	Staged     int
 	Unstaged   int
@@ -169,6 +170,7 @@ func InspectAll(ctx context.Context, repos []string) []RepoStatus {
 			pid, alive := runner.ReadRunningPID(gitDir)
 			rs.PID = pid
 			rs.Running = alive
+			_, rs.Paused = runner.ReadPauseState(gitDir)
 			if lines, err := logger.ReadRecent(runner.LogFilePath(gitDir), 1); err == nil && len(lines) > 0 {
 				rs.LastLog = lines[0]
 			}

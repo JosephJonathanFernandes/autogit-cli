@@ -1,13 +1,80 @@
 package runner
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// PauseState records a temporary or indefinite user-requested pause.
+type PauseState struct {
+	Reason   string     `json:"reason,omitempty"`
+	PausedAt time.Time  `json:"paused_at"`
+	Until    *time.Time `json:"until,omitempty"`
+}
+
+// PauseFilePath returns `.git/autogit/paused.json`.
+func PauseFilePath(gitDir string) string {
+	return filepath.Join(StateDir(gitDir), "paused.json")
+}
+
+// SetPaused pauses AutoGit for duration (or indefinitely if duration <= 0).
+func SetPaused(gitDir string, duration time.Duration, reason string) error {
+	if err := os.MkdirAll(StateDir(gitDir), 0o755); err != nil {
+		return fmt.Errorf("create autogit state dir: %w", err)
+	}
+	now := time.Now()
+	state := PauseState{
+		Reason:   strings.TrimSpace(reason),
+		PausedAt: now,
+	}
+	if duration > 0 {
+		until := now.Add(duration)
+		state.Until = &until
+	}
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal pause state: %w", err)
+	}
+	data = append(data, '\n')
+	if err := os.WriteFile(PauseFilePath(gitDir), data, 0o644); err != nil {
+		return fmt.Errorf("write pause file: %w", err)
+	}
+	return nil
+}
+
+// ClearPaused removes any active pause state.
+func ClearPaused(gitDir string) error {
+	err := os.Remove(PauseFilePath(gitDir))
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove pause file: %w", err)
+	}
+	return nil
+}
+
+// ReadPauseState returns the active PauseState and true if AutoGit is currently paused.
+// Expired timed pauses are automatically cleared.
+func ReadPauseState(gitDir string) (*PauseState, bool) {
+	path := PauseFilePath(gitDir)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	var state PauseState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return nil, false
+	}
+	if state.Until != nil && time.Now().After(*state.Until) {
+		_ = os.Remove(path)
+		return nil, false
+	}
+	return &state, true
+}
 
 // ErrAlreadyRunning is returned when another AutoGit watcher process holds the PID lock.
 var ErrAlreadyRunning = errors.New("autogit is already running for this repository")

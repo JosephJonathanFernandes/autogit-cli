@@ -24,6 +24,9 @@ import (
 // ErrCycleInProgress is returned when RunOnce is called while another cycle is already executing.
 var ErrCycleInProgress = errors.New("an AutoGit cycle is already in progress")
 
+// ErrRunnerPaused is returned when AutoGit is temporarily paused via `autogit pause`.
+var ErrRunnerPaused = errors.New("AutoGit is currently paused")
+
 // Runner orchestrates safe staging, commit message generation, committing, pushing, notifications, and watching.
 type Runner struct {
 	Repo      *git.Repository
@@ -38,13 +41,14 @@ type Runner struct {
 	running    atomic.Bool
 	lastCommit time.Time
 
-	// Override for tests to shorten retry backoff, debounce, max wait, or stop-file polling.
+	// Override for tests to shorten retry backoff, debounce, max wait, stop-file polling, or file size limit.
 	PushBaseDelay     time.Duration
 	PushMaxDelay      time.Duration
 	StopPollEvery     time.Duration
 	DebounceDur       time.Duration
 	MaxWaitDur        time.Duration
 	MinCommitInterval time.Duration
+	MaxFileSizeBytes  int64
 }
 
 // RunOptions customizes a single cycle execution.
@@ -58,6 +62,7 @@ type CycleResult struct {
 	StagedFiles      []string
 	SkippedSensitive []string
 	SkippedIgnored   []string
+	SkippedLarge     []string
 	CommitMessage    string
 	CommitHash       string
 	Pushed           bool
@@ -102,6 +107,7 @@ func New(repo *git.Repository, gitDir string, cfg config.Config, lg *logger.Logg
 		DebounceDur:       time.Duration(cfg.DebounceSeconds) * time.Second,
 		MaxWaitDur:        time.Duration(cfg.MaxWaitSeconds) * time.Second,
 		MinCommitInterval: time.Duration(cfg.MinCommitIntervalSeconds) * time.Second,
+		MaxFileSizeBytes:  int64(cfg.MaxFileSizeMB) * 1024 * 1024,
 	}
 }
 
@@ -119,6 +125,21 @@ func (r *Runner) RunOnceWithOptions(ctx context.Context, opts RunOptions) (*Cycl
 	defer r.running.Store(false)
 
 	res := &CycleResult{DryRun: opts.DryRun}
+
+	if !opts.DryRun {
+		if ps, paused := ReadPauseState(r.GitDir); paused {
+			reason := "AutoGit is paused"
+			if ps.Reason != "" {
+				reason += ": " + ps.Reason
+			}
+			if ps.Until != nil {
+				reason += fmt.Sprintf(" (until %s)", ps.Until.Format("15:04:05"))
+			}
+			res.PausedReason = reason
+			r.Logger.Info("%s; skipping cycle", reason)
+			return res, ErrRunnerPaused
+		}
+	}
 
 	status, err := r.Repo.Status(ctx)
 	if err != nil {
@@ -155,6 +176,7 @@ func (r *Runner) RunOnceWithOptions(ctx context.Context, opts RunOptions) (*Cycl
 		WatchPaths:        r.Config.Watch,
 		IgnorePatterns:    r.effectiveIgnorePatterns(),
 		SensitivePatterns: r.Config.SensitivePatterns,
+		MaxFileSizeBytes:  r.MaxFileSizeBytes,
 	}
 
 	if opts.DryRun {
@@ -169,6 +191,7 @@ func (r *Runner) RunOnceWithOptions(ctx context.Context, opts RunOptions) (*Cycl
 		res.StagedFiles = candidates
 		res.SkippedSensitive = preview.SkippedSensitive
 		res.SkippedIgnored = preview.SkippedIgnored
+		res.SkippedLarge = preview.SkippedLarge
 		if len(candidates) == 0 {
 			return res, nil
 		}
@@ -196,9 +219,13 @@ func (r *Runner) RunOnceWithOptions(ctx context.Context, opts RunOptions) (*Cycl
 	res.StagedFiles = stageRes.Staged
 	res.SkippedSensitive = stageRes.SkippedSensitive
 	res.SkippedIgnored = stageRes.SkippedIgnored
+	res.SkippedLarge = stageRes.SkippedLarge
 
 	for _, sf := range stageRes.SkippedSensitive {
 		r.Logger.Warn("skipped sensitive file (never auto-staged): %s", sf)
+	}
+	for _, lf := range stageRes.SkippedLarge {
+		r.Logger.Warn("skipped oversized file (> %d MB): %s", r.Config.MaxFileSizeMB, lf)
 	}
 	if len(stageRes.Staged) == 0 {
 		r.Logger.Info("no eligible files to stage")
@@ -304,6 +331,16 @@ func (r *Runner) RunOnceWithOptions(ctx context.Context, opts RunOptions) (*Cycl
 		r.Logger.Error("%s (commit %s)", pushErr.Error(), hash)
 		r.emitNotification(ctx, notify.EventPushFailed, "AutoGit Push Failed", pushErr.Error())
 		return res, pushErr
+	}
+
+	if r.Config.PullBeforePush == "ff-only" {
+		if err := r.Repo.PullFFOnly(ctx, r.Config.Remote, branch); err != nil {
+			res.PushError = err
+			r.Logger.Warn("pull --ff-only before push failed (local commit %s preserved): %v", hash, err)
+			r.emitNotification(ctx, notify.EventPushFailed, "AutoGit Sync Failed", err.Error())
+			return res, err
+		}
+		r.Logger.Info("fast-forward synced with %s/%s", r.Config.Remote, branch)
 	}
 
 	pushOpts := git.PushOptions{

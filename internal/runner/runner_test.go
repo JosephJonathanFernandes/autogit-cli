@@ -305,3 +305,69 @@ func TestRunOncePreCommitChecksPassAndFail(t *testing.T) {
 		t.Fatal("expected commit hash after passing check")
 	}
 }
+
+func TestPauseResumeAndAutoExpiry(t *testing.T) {
+	repoDir, _, repo, gitDir := setupTempRepo(t)
+	if err := os.WriteFile(filepath.Join(repoDir, "work.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pause indefinitely: RunOnce must return ErrRunnerPaused.
+	if err := SetPaused(gitDir, 0, "refactoring"); err != nil {
+		t.Fatalf("SetPaused failed: %v", err)
+	}
+	cfg := config.Default()
+	cfg.AutoPush = false
+	r := New(repo, gitDir, cfg, logger.NewConsoleOnly(&bytes.Buffer{}))
+	if _, err := r.RunOnce(context.Background()); !errors.Is(err, ErrRunnerPaused) {
+		t.Fatalf("expected ErrRunnerPaused, got %v", err)
+	}
+
+	// Resume clears pause and allows commit.
+	if err := ClearPaused(gitDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, paused := ReadPauseState(gitDir); paused {
+		t.Fatal("expected paused=false after ClearPaused")
+	}
+
+	// Timed pause auto-expires.
+	if err := SetPaused(gitDir, 40*time.Millisecond, "quick"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(70 * time.Millisecond)
+	if _, paused := ReadPauseState(gitDir); paused {
+		t.Fatal("expected timed pause to auto-expire")
+	}
+
+	res, err := r.RunOnce(context.Background())
+	if err != nil || res.CommitHash == "" {
+		t.Fatalf("expected commit after resume/expiry, got %+v (%v)", res, err)
+	}
+}
+
+func TestRunOnceSkipsOversizedFile(t *testing.T) {
+	repoDir, _, repo, gitDir := setupTempRepo(t)
+	if err := os.WriteFile(filepath.Join(repoDir, "huge.bin"), []byte(strings.Repeat("a", 500)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "ok.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default()
+	cfg.AutoPush = false
+	r := New(repo, gitDir, cfg, logger.NewConsoleOnly(&bytes.Buffer{}))
+	r.MaxFileSizeBytes = 100
+
+	res, err := r.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("RunOnce failed: %v", err)
+	}
+	if len(res.SkippedLarge) != 1 || res.SkippedLarge[0] != "huge.bin" {
+		t.Fatalf("expected huge.bin skipped as large, got %+v", res.SkippedLarge)
+	}
+	if len(res.StagedFiles) != 1 || res.StagedFiles[0] != "ok.go" {
+		t.Fatalf("expected only ok.go staged, got %+v", res.StagedFiles)
+	}
+}
