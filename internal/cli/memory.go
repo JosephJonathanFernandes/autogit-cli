@@ -47,6 +47,8 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Read
 		return cmdMemoryClear(ctx, workDir, subArgs, stdin, stdout)
 	case "export":
 		return cmdMemoryExport(ctx, workDir, subArgs, stdout)
+	case "workflows", "workflow":
+		return cmdMemoryWorkflows(ctx, workDir, subArgs, stdout)
 	case "install-shell":
 		return cmdMemoryInstallShell(subArgs, stdout)
 	case "uninstall-shell":
@@ -59,7 +61,7 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Read
 		printMemoryUsage(stdout)
 		return nil
 	default:
-		return fmt.Errorf("unknown memory subcommand %q (expected recent, search, top, stats, repos, show, clear, export, install-shell, uninstall-shell, shell-status, capture)", sub)
+		return fmt.Errorf("unknown memory subcommand %q (expected recent, search, top, stats, repos, show, clear, export, workflows, install-shell, uninstall-shell, shell-status, capture)", sub)
 	}
 }
 
@@ -78,6 +80,7 @@ Query & Management Subcommands:
   show <id>         Show full details for a single command ID (--repo)
   clear             Delete stored commands for the current repo (--repo, --yes / -y)
   export            Export repository history (--repo, --format json|text, --limit, --out, --preview)
+  workflows         Discover recurring sequences and manage named workflows (discover, list, show, create, rename, delete)
 
 Shell Integration Subcommands:
   install-shell     Install the PowerShell capture hook (--profile <path>, --binary <path>)
@@ -474,6 +477,273 @@ func cmdMemoryExport(ctx context.Context, workDir string, args []string, stdout 
 
 	_, err = stdout.Write(payload)
 	return err
+}
+
+func cmdMemoryWorkflows(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	if len(args) == 0 {
+		return cmdMemoryWorkflowsDiscover(ctx, workDir, nil, stdout)
+	}
+	action := args[0]
+	rest := args[1:]
+
+	switch action {
+	case "discover":
+		return cmdMemoryWorkflowsDiscover(ctx, workDir, rest, stdout)
+	case "list":
+		return cmdMemoryWorkflowsList(ctx, workDir, rest, stdout)
+	case "show":
+		return cmdMemoryWorkflowsShow(ctx, workDir, rest, stdout)
+	case "create":
+		return cmdMemoryWorkflowsCreate(ctx, workDir, rest, stdout)
+	case "rename":
+		return cmdMemoryWorkflowsRename(ctx, workDir, rest, stdout)
+	case "delete":
+		return cmdMemoryWorkflowsDelete(ctx, workDir, rest, stdout)
+	case "help", "--help", "-h":
+		fmt.Fprint(stdout, `RepoMemory Workflows (informational only; never auto-executed)
+
+Usage:
+  autogit memory workflows <action> [options]
+
+Actions:
+  discover          Detect recurring command sequences (--repo, --min, --limit, --include-failed)
+  list              List saved named workflows (--repo)
+  show <name>       Display commands in a named workflow (--repo)
+  create <name>     Save a named workflow (--ids <id1,id2,...>, --desc <text>, --repo)
+  rename <old> <new>  Rename a saved workflow (--repo)
+  delete <name>     Delete a saved workflow (--repo; keeps command history)
+`)
+		return nil
+	default:
+		if strings.HasPrefix(action, "-") {
+			return cmdMemoryWorkflowsDiscover(ctx, workDir, args, stdout)
+		}
+		return fmt.Errorf("unknown workflows action %q (expected discover, list, show, create, rename, delete)", action)
+	}
+}
+
+func cmdMemoryWorkflowsDiscover(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory workflows discover", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	repoSel := fs.String("repo", "", "target repository name or path")
+	minOcc := fs.Int("min", 2, "minimum sequence occurrences")
+	limit := fs.Int("limit", 10, "maximum workflows to display")
+	includeFailed := fs.Bool("include-failed", false, "include non-zero exit commands in sequences")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"repo": true, "min": true, "limit": true})); err != nil {
+		return err
+	}
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	if repo == nil {
+		fmt.Fprintln(stdout, "No recorded commands for this repository yet.")
+		return nil
+	}
+
+	discovered, err := store.DiscoverWorkflows(ctx, repo.ID, memory.DiscoverOptions{
+		MinOccurrences: *minOcc,
+		SuccessOnly:    !*includeFailed,
+		Limit:          *limit,
+	})
+	if err != nil {
+		return err
+	}
+	if len(discovered) == 0 {
+		fmt.Fprintf(stdout, "No recurring workflows detected in %s yet.\n", repo.DisplayName)
+		return nil
+	}
+
+	for i, wf := range discovered {
+		fmt.Fprintf(stdout, "%d. %s (x%d, last %s)\n", i+1, wf.Category, wf.Occurrences, wf.LastSeen.Local().Format("2006-01-02 15:04"))
+		for _, c := range wf.Commands {
+			fmt.Fprintf(stdout, "   - %s\n", summarizeCommand(c, 90))
+		}
+	}
+	return nil
+}
+
+func cmdMemoryWorkflowsList(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory workflows list", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	repoSel := fs.String("repo", "", "target repository name or path")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"repo": true})); err != nil {
+		return err
+	}
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	if repo == nil {
+		fmt.Fprintln(stdout, "No saved workflows for this repository yet.")
+		return nil
+	}
+
+	list, err := store.ListWorkflows(ctx, repo.ID)
+	if err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		fmt.Fprintf(stdout, "No saved workflows in %s.\n", repo.DisplayName)
+		return nil
+	}
+
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tSTEPS\tDESCRIPTION")
+	for _, wd := range list {
+		desc := wd.Workflow.Description
+		if desc == "" {
+			desc = "-"
+		}
+		fmt.Fprintf(tw, "%s\t%d\t%s\n", wd.Workflow.Name, len(wd.Commands), desc)
+	}
+	return tw.Flush()
+}
+
+func cmdMemoryWorkflowsShow(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory workflows show", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	repoSel := fs.String("repo", "", "target repository name or path")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"repo": true})); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: autogit memory workflows show <name> [--repo <name-or-path>]")
+	}
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	if repo == nil {
+		return fmt.Errorf("%w: workflow %q", memory.ErrNotFound, fs.Arg(0))
+	}
+
+	wd, err := store.GetWorkflowByName(ctx, repo.ID, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Workflow: %s (%s)\n", wd.Workflow.Name, repo.DisplayName)
+	if wd.Workflow.Description != "" {
+		fmt.Fprintf(stdout, "Description: %s\n", wd.Workflow.Description)
+	}
+	fmt.Fprintln(stdout, "Steps:")
+	for i, c := range wd.Commands {
+		fmt.Fprintf(stdout, "  %d. [%d] %s\n", i+1, c.ID, summarizeCommand(c.Command, 100))
+	}
+	return nil
+}
+
+func cmdMemoryWorkflowsCreate(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory workflows create", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	repoSel := fs.String("repo", "", "target repository name or path")
+	idsRaw := fs.String("ids", "", "comma-separated command IDs in execution order")
+	desc := fs.String("desc", "", "optional workflow description")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"repo": true, "ids": true, "desc": true})); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: autogit memory workflows create <name> --ids <id1,id2,...> [--desc <text>] [--repo <name-or-path>]")
+	}
+
+	var ids []int64
+	for _, part := range strings.Split(*idsRaw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		id, err := strconv.ParseInt(part, 10, 64)
+		if err != nil || id <= 0 {
+			return fmt.Errorf("invalid command ID %q", part)
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return errors.New("--ids must contain at least one command ID")
+	}
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	if repo == nil {
+		return fmt.Errorf("%w: no recorded commands in current repository", memory.ErrNotFound)
+	}
+
+	wd, err := store.CreateWorkflow(ctx, repo.ID, fs.Arg(0), *desc, ids)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Created workflow %q with %d step(s) in %s.\n", wd.Workflow.Name, len(wd.Commands), repo.DisplayName)
+	return nil
+}
+
+func cmdMemoryWorkflowsRename(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory workflows rename", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	repoSel := fs.String("repo", "", "target repository name or path")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"repo": true})); err != nil {
+		return err
+	}
+	if fs.NArg() != 2 {
+		return errors.New("usage: autogit memory workflows rename <old-name> <new-name> [--repo <name-or-path>]")
+	}
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	if repo == nil {
+		return fmt.Errorf("%w: workflow %q", memory.ErrNotFound, fs.Arg(0))
+	}
+
+	wf, err := store.RenameWorkflow(ctx, repo.ID, fs.Arg(0), fs.Arg(1))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Renamed workflow %q to %q in %s.\n", fs.Arg(0), wf.Name, repo.DisplayName)
+	return nil
+}
+
+func cmdMemoryWorkflowsDelete(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory workflows delete", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	repoSel := fs.String("repo", "", "target repository name or path")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"repo": true})); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: autogit memory workflows delete <name> [--repo <name-or-path>]")
+	}
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	if repo == nil {
+		return fmt.Errorf("%w: workflow %q", memory.ErrNotFound, fs.Arg(0))
+	}
+
+	if err := store.DeleteWorkflow(ctx, repo.ID, fs.Arg(0)); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Deleted workflow %q from %s.\n", fs.Arg(0), repo.DisplayName)
+	return nil
 }
 
 func cmdMemoryInstallShell(args []string, stdout io.Writer) error {

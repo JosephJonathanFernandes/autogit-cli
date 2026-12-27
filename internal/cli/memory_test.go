@@ -315,3 +315,78 @@ func strconvFormat(id int64) string {
 	b, _ := json.Marshal(id)
 	return string(b)
 }
+
+func TestCLIMemoryWorkflows(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AUTOGIT_HOME", home)
+	ctx := context.Background()
+
+	repoDir, _ := setupRepo(t)
+	dbPath := filepath.Join(home, memory.DefaultDBFileName)
+	store, err := memory.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open memory db: %v", err)
+	}
+	now := time.Now().UTC()
+	c1, err := memory.Ingest(ctx, store, memory.IngestInput{Command: "go test ./...", Cwd: repoDir, SessionID: "s1", Timestamp: now})
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	c2, err := memory.Ingest(ctx, store, memory.IngestInput{Command: "go build ./cmd/autogit", Cwd: repoDir, SessionID: "s1", Timestamp: now.Add(15 * time.Second)})
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := memory.Ingest(ctx, store, memory.IngestInput{Command: "go test ./...", Cwd: repoDir, SessionID: "s2", Timestamp: now.Add(20 * time.Minute)}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if _, err := memory.Ingest(ctx, store, memory.IngestInput{Command: "go build ./cmd/autogit", Cwd: repoDir, SessionID: "s2", Timestamp: now.Add(20*time.Minute + 15*time.Second)}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	_ = store.Close()
+
+	run := func(args ...string) (int, string, string) {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		code := Execute(ctx, args, Options{
+			WorkDir: repoDir,
+			Stdout:  &out,
+			Stderr:  &errBuf,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	code, out, errStr := run("memory", "workflows", "discover")
+	if code != 0 || !strings.Contains(out, "RELEASE") || !strings.Contains(out, "go test ./...") {
+		t.Fatalf("workflows discover failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+
+	ids := strconvFormat(c1.Command.ID) + "," + strconvFormat(c2.Command.ID)
+	code, out, errStr = run("memory", "workflows", "create", "ship", "--ids", ids, "--desc", "verify and build")
+	if code != 0 || !strings.Contains(out, `Created workflow "ship"`) {
+		t.Fatalf("workflows create failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+
+	code, out, errStr = run("memory", "workflows", "list")
+	if code != 0 || !strings.Contains(out, "ship") {
+		t.Fatalf("workflows list failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+
+	code, out, errStr = run("memory", "workflows", "show", "ship")
+	if code != 0 || !strings.Contains(out, "go build ./cmd/autogit") {
+		t.Fatalf("workflows show failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+
+	code, out, errStr = run("memory", "workflows", "rename", "ship", "release")
+	if code != 0 || !strings.Contains(out, `Renamed workflow "ship" to "release"`) {
+		t.Fatalf("workflows rename failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+
+	code, out, errStr = run("memory", "workflows", "delete", "release")
+	if code != 0 || !strings.Contains(out, `Deleted workflow "release"`) {
+		t.Fatalf("workflows delete failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+}
