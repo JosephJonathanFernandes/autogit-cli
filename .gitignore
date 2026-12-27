@@ -1,0 +1,15 @@
+# Binaries
+autogit.exe
+autogit
+*.exe
+
+# Test / coverage outputs
+coverage.out
+coverage.html
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

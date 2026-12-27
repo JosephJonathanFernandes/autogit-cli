@@ -1,0 +1,57 @@
+{
+  "watch": ["."],
+  "ignore": [
+    ".git",
+    "node_modules",
+    "vendor",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "dist",
+    "build"
+  ],
+  "sensitive_patterns": [
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "id_rsa",
+    "id_ed25519",
+    "*credentials*",
+    "*secret*",
+    ".npmrc",
+    ".netrc"
+  ],
+  "debounce_seconds": 5,
+  "max_wait_seconds": 0,
+  "min_commit_interval_seconds": 0,
+  "auto_commit": true,
+  "auto_push": true,
+  "require_confirmation": false,
+  "remote": "origin",
+  "branch": "",
+  "protected_branches": [],
+  "commit_prefix": "",
+  "commit_template": "",
+  "retry_attempts": 3,
+  "checks": {
+    "enabled": false,
+    "commands": [],
+    "timeout_seconds": 60
+  },
+  "notifications": {
+    "desktop": false,
+    "webhook_url": "",
+    "on_events": ["push_failed", "paused"]
+  },
+  "ai": {
+    "enabled": false,
+    "provider": "ollama",
+    "endpoint": "http://localhost:11434/api/generate",
+    "model": "llama3.2",
+    "api_key_env": "",
+    "timeout_seconds": 15
+  }
+}
