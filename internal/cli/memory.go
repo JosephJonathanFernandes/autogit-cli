@@ -49,6 +49,14 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Read
 		return cmdMemoryExport(ctx, workDir, subArgs, stdout)
 	case "workflows", "workflow":
 		return cmdMemoryWorkflows(ctx, workDir, subArgs, stdout)
+	case "pause":
+		return cmdMemoryPause(subArgs, stdout)
+	case "resume":
+		return cmdMemoryResume(stdout)
+	case "prune":
+		return cmdMemoryPrune(ctx, workDir, subArgs, stdout)
+	case "check":
+		return cmdMemoryCheck(ctx, workDir, subArgs, stdout)
 	case "install-shell":
 		return cmdMemoryInstallShell(subArgs, stdout)
 	case "uninstall-shell":
@@ -61,7 +69,7 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Read
 		printMemoryUsage(stdout)
 		return nil
 	default:
-		return fmt.Errorf("unknown memory subcommand %q (expected recent, search, top, stats, repos, show, clear, export, workflows, install-shell, uninstall-shell, shell-status, capture)", sub)
+		return fmt.Errorf("unknown memory subcommand %q (expected recent, search, top, stats, repos, show, clear, export, workflows, pause, resume, prune, check, install-shell, uninstall-shell, shell-status, capture)", sub)
 	}
 }
 
@@ -81,6 +89,10 @@ Query & Management Subcommands:
   clear             Delete stored commands for the current repo (--repo, --yes / -y)
   export            Export repository history (--repo, --format json|text, --limit, --out, --preview)
   workflows         Discover recurring sequences and manage named workflows (discover, list, show, create, rename, delete)
+  pause             Pause RepoMemory command capture (--for <dur>, --reason <text>)
+  resume            Resume RepoMemory command capture after a pause
+  prune             Delete commands older than N days (--days <n>, --repo <name-or-path>)
+  check             Check SQLite DB integrity, schema, FTS5, and pause state (--rebuild-fts)
 
 Shell Integration Subcommands:
   install-shell     Install the PowerShell capture hook (--profile <path>, --binary <path>)
@@ -823,12 +835,175 @@ func cmdMemoryShellStatus(args []string, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "Profile path:   %s (exists=%v)\n", st.ProfilePath, st.ProfileExists)
 	fmt.Fprintf(stdout, "Hook installed: %v\n", st.HookInstalled)
 	fmt.Fprintf(stdout, "Script path:    %s (exists=%v)\n", st.ScriptPath, st.ScriptExists)
+	if pausePath, err := memory.DefaultPauseFilePath(); err == nil {
+		if ps, paused := memory.ReadPauseState(pausePath); paused {
+			if !ps.Until.IsZero() {
+				fmt.Fprintf(stdout, "Capture paused: true (until %s", ps.Until.Local().Format(time.RFC3339))
+			} else {
+				fmt.Fprint(stdout, "Capture paused: true (indefinite")
+			}
+			if ps.Reason != "" {
+				fmt.Fprintf(stdout, ", reason=%q", ps.Reason)
+			}
+			fmt.Fprintln(stdout, ")")
+		} else {
+			fmt.Fprintln(stdout, "Capture paused: false")
+		}
+	}
+	return nil
+}
+
+func cmdMemoryPause(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory pause", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	forDur := fs.String("for", "", "optional pause duration (e.g. 30m, 2h)")
+	reason := fs.String("reason", "", "optional reason for pausing capture")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"for": true, "reason": true})); err != nil {
+		return err
+	}
+
+	var dur time.Duration
+	if strings.TrimSpace(*forDur) != "" {
+		parsed, err := time.ParseDuration(strings.TrimSpace(*forDur))
+		if err != nil || parsed <= 0 {
+			return fmt.Errorf("invalid duration %q (use e.g. 30m, 2h)", *forDur)
+		}
+		dur = parsed
+	}
+
+	pausePath, err := memory.DefaultPauseFilePath()
+	if err != nil {
+		return err
+	}
+	if err := memory.WritePauseState(pausePath, dur, *reason); err != nil {
+		return err
+	}
+	if dur > 0 {
+		fmt.Fprintf(stdout, "RepoMemory capture paused for %s.\n", dur)
+	} else {
+		fmt.Fprintln(stdout, "RepoMemory capture paused indefinitely. Run 'autogit memory resume' to re-enable.")
+	}
+	return nil
+}
+
+func cmdMemoryResume(stdout io.Writer) error {
+	pausePath, err := memory.DefaultPauseFilePath()
+	if err != nil {
+		return err
+	}
+	if err := memory.ClearPauseState(pausePath); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "RepoMemory capture resumed.")
+	return nil
+}
+
+func cmdMemoryPrune(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory prune", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	days := fs.Int("days", 0, "delete commands older than this many days")
+	repoSel := fs.String("repo", "", "optional repository name or path (defaults to current repo)")
+	allRepos := fs.Bool("all", false, "prune across all tracked repositories")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"days": true, "repo": true})); err != nil {
+		return err
+	}
+
+	if *days < 1 {
+		memCfg := loadRepoMemoryConfig(workDir)
+		if memCfg.cfg.Retention.MaxAgeDays >= 1 {
+			*days = memCfg.cfg.Retention.MaxAgeDays
+		} else {
+			return errors.New("specify --days <n> (>= 1) or configure memory.retention.max_age_days")
+		}
+	}
+
+	if *allRepos {
+		store, err := openMemoryStore(workDir)
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+		deleted, err := store.PruneOlderThan(ctx, *days, 0)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Pruned %d command(s) older than %d day(s) across all repositories.\n", deleted, *days)
+		return nil
+	}
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	if repo == nil {
+		fmt.Fprintln(stdout, "No recorded commands to prune for this repository.")
+		return nil
+	}
+
+	deleted, err := store.PruneOlderThan(ctx, *days, repo.ID)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Pruned %d command(s) older than %d day(s) from %s.\n", deleted, *days, repo.DisplayName)
+	return nil
+}
+
+func cmdMemoryCheck(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory check", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	rebuildFTS := fs.Bool("rebuild-fts", false, "rebuild the optional FTS5 index from stored commands")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	store, err := openMemoryStore(workDir)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	version, err := store.SchemaVersion(ctx)
+	if err != nil {
+		return err
+	}
+	ok, detail, err := store.CheckIntegrity(ctx)
+	if err != nil {
+		return err
+	}
+	if *rebuildFTS && store.FTS5Enabled() {
+		if err := store.RebuildFTS(ctx); err != nil {
+			return err
+		}
+	}
+
+	paused := false
+	if pausePath, err := memory.DefaultPauseFilePath(); err == nil {
+		_, paused = memory.ReadPauseState(pausePath)
+	}
+
+	fmt.Fprintf(stdout, "Database path:   %s\n", store.Path())
+	fmt.Fprintf(stdout, "Schema version:  %d\n", version)
+	fmt.Fprintf(stdout, "FTS5 enabled:    %v\n", store.FTS5Enabled())
+	fmt.Fprintf(stdout, "Integrity check: %s (ok=%v)\n", detail, ok)
+	fmt.Fprintf(stdout, "Capture paused:  %v\n", paused)
+	if *rebuildFTS && store.FTS5Enabled() {
+		fmt.Fprintln(stdout, "FTS5 index:      rebuilt")
+	}
+	if !ok {
+		return fmt.Errorf("SQLite integrity check failed: %s", detail)
+	}
 	return nil
 }
 
 func cmdMemoryCapture(ctx context.Context, workDir string, args []string) error {
 	if os.Getenv("AUTOGIT_MEMORY_DISABLED") == "1" {
 		return nil
+	}
+	if pausePath, err := memory.DefaultPauseFilePath(); err == nil {
+		if _, paused := memory.ReadPauseState(pausePath); paused {
+			return nil
+		}
 	}
 
 	fs := flag.NewFlagSet("memory capture", flag.ContinueOnError)
@@ -892,7 +1067,7 @@ func cmdMemoryCapture(ctx context.Context, workDir string, args []string) error 
 	}
 	defer store.Close()
 
-	_, err = memory.Ingest(ctx, store, memory.IngestInput{
+	res, err := memory.Ingest(ctx, store, memory.IngestInput{
 		Command:          command,
 		Cwd:              targetDir,
 		Branch:           repo.Branch,
@@ -903,11 +1078,23 @@ func cmdMemoryCapture(ctx context.Context, workDir string, args []string) error 
 		DurationMS:       *durationMS,
 		Source:           *source,
 		MaxCommandLength: memCfg.cfg.Privacy.MaxCommandLength,
+		Privacy: memory.PrivacyOptions{
+			RedactSecrets:    memCfg.cfg.Privacy.RedactSecrets,
+			ExcludeSensitive: memCfg.cfg.Privacy.ExcludeSensitive,
+			ExcludePatterns:  memCfg.cfg.Privacy.ExcludePatterns,
+			MaxCommandLength: memCfg.cfg.Privacy.MaxCommandLength,
+		},
 	})
 	if errors.Is(err, memory.ErrNotInGitRepo) || errors.Is(err, memory.ErrEmptyCommand) {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if res != nil && res.Repository != nil && memCfg.cfg.Retention.Enabled && memCfg.cfg.Retention.MaxAgeDays >= 1 {
+		_, _ = store.PruneOlderThan(ctx, memCfg.cfg.Retention.MaxAgeDays, res.Repository.ID)
+	}
+	return nil
 }
 
 func openMemoryStore(workDir string) (*memory.SQLiteStore, error) {

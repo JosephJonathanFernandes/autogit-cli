@@ -390,3 +390,76 @@ func TestCLIMemoryWorkflows(t *testing.T) {
 		t.Fatalf("workflows delete failed (code=%d, err=%s):\n%s", code, errStr, out)
 	}
 }
+
+func TestCLIMemorySecurityPausePruneCheck(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AUTOGIT_HOME", home)
+	ctx := context.Background()
+	repoDir, _ := setupRepo(t)
+
+	run := func(args ...string) (int, string, string) {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		code := Execute(ctx, args, Options{
+			WorkDir: repoDir,
+			Stdout:  &out,
+			Stderr:  &errBuf,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	// Pause -> capture silently skipped -> resume.
+	code, out, errStr := run("memory", "pause", "--for", "10m", "--reason", "entering secrets")
+	if code != 0 || !strings.Contains(out, "paused") {
+		t.Fatalf("memory pause failed (code=%d, err=%s): %s", code, errStr, out)
+	}
+	code, out, errStr = run("memory", "shell-status")
+	if code != 0 || !strings.Contains(out, "Capture paused: true") {
+		t.Fatalf("expected Capture paused: true in shell-status, got (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+	code, _, errStr = run("memory", "capture", "--cwd", repoDir, "--command", "echo should-skip", "--session-id", "sp")
+	if code != 0 {
+		t.Fatalf("paused capture failed (code=%d): %s", code, errStr)
+	}
+	code, out, errStr = run("memory", "resume")
+	if code != 0 || !strings.Contains(out, "resumed") {
+		t.Fatalf("memory resume failed (code=%d, err=%s): %s", code, errStr, out)
+	}
+
+	// Capture with secret must redact before writing to SQLite.
+	code, _, errStr = run("memory", "capture", "--cwd", repoDir, "--command", "OPENAI_API_KEY=sk-1234567890abcdef1234 go test", "--session-id", "sr")
+	if code != 0 {
+		t.Fatalf("secret capture failed (code=%d): %s", code, errStr)
+	}
+
+	code, out, errStr = run("memory", "recent")
+	if code != 0 || strings.Contains(out, "should-skip") || strings.Contains(out, "sk-1234567890abcdef1234") || !strings.Contains(out, "[REDACTED]") {
+		t.Fatalf("unexpected recent after pause/resume/redact (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+
+	// Seed an old command directly and test `memory prune --days 30`.
+	dbPath := filepath.Join(home, memory.DefaultDBFileName)
+	store, err := memory.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memory.Ingest(ctx, store, memory.IngestInput{
+		Command:   "echo expired",
+		Cwd:       repoDir,
+		Timestamp: time.Now().UTC().AddDate(0, 0, -40),
+	}); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	_ = store.Close()
+
+	code, out, errStr = run("memory", "prune", "--days", "30")
+	if code != 0 || !strings.Contains(out, "Pruned 1 command(s)") {
+		t.Fatalf("memory prune failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+
+	code, out, errStr = run("memory", "check", "--rebuild-fts")
+	if code != 0 || !strings.Contains(out, "Integrity check: ok (ok=true)") {
+		t.Fatalf("memory check failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+}
