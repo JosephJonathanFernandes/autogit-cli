@@ -23,12 +23,19 @@ func Ingest(ctx context.Context, store *SQLiteStore, input IngestInput) (*Ingest
 		return nil, ErrEmptyCommand
 	}
 
-	truncated := false
-	if input.MaxCommandLength > 0 && len([]rune(rawCmd)) > input.MaxCommandLength {
-		runes := []rune(rawCmd)
-		rawCmd = string(runes[:input.MaxCommandLength])
-		truncated = true
+	privacyOpts := input.Privacy
+	if privacyOpts.MaxCommandLength == 0 && input.MaxCommandLength > 0 {
+		privacyOpts.MaxCommandLength = input.MaxCommandLength
 	}
+	sanitized := SanitizeCommand(rawCmd, privacyOpts)
+	if sanitized.Excluded {
+		return &IngestResult{
+			Excluded: true,
+			Reason:   sanitized.Reason,
+		}, nil
+	}
+	rawCmd = sanitized.Command
+	truncated := sanitized.Truncated
 
 	identity, err := DiscoverRepository(ctx, input.Cwd)
 	if err != nil {
@@ -89,6 +96,7 @@ func Ingest(ctx context.Context, store *SQLiteStore, input IngestInput) (*Ingest
 				Repository: repo,
 				Duplicate:  true,
 				Truncated:  truncated,
+				Redacted:   sanitized.Redacted,
 			}, nil
 		}
 	}
@@ -117,6 +125,7 @@ func Ingest(ctx context.Context, store *SQLiteStore, input IngestInput) (*Ingest
 		Repository: repo,
 		Command:    cmd,
 		Truncated:  truncated,
+		Redacted:   sanitized.Redacted,
 	}, nil
 }
 

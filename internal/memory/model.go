@@ -74,6 +74,7 @@ type IngestInput struct {
 	DurationMS       int64
 	Source           string
 	MaxCommandLength int
+	Privacy          PrivacyOptions
 }
 
 // IngestResult summarizes the outcome of an ingestion call.
@@ -82,6 +83,9 @@ type IngestResult struct {
 	Command    *Command
 	Duplicate  bool
 	Truncated  bool
+	Excluded   bool
+	Redacted   bool
+	Reason     string
 }
 
 // ListOptions filters repository-scoped command retrieval.
