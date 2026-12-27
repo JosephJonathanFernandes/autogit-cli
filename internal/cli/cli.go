@@ -97,6 +97,8 @@ func Execute(ctx context.Context, args []string, opts Options) int {
 		err = cmdRepos(ctx, opts.WorkDir, cmdArgs, stdout)
 	case "dashboard":
 		err = cmdDashboard(ctx, cmdArgs, stdout)
+	case "memory":
+		err = cmdMemory(ctx, opts.WorkDir, cmdArgs, stdout)
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "autogit %s\n", Version)
 	case "help", "--help", "-h":
@@ -138,6 +140,7 @@ Commands:
   doctor     Run preflight health checks for Git, config, remotes, and runner
   repos      Manage tracked repositories (add, remove, list, start-all, stop-all)
   dashboard  Show live status table across all registered repositories (--refresh <s>)
+  memory     Manage RepoMemory shell integration (install-shell, uninstall-shell, shell-status)
   version    Display AutoGit version
   help       Show this help message
 `, Version)
