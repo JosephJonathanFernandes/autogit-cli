@@ -1,6 +1,6 @@
 # Binaries
-autogit.exe
-autogit
+/autogit.exe
+/autogit
 *.exe
 
 # Test / coverage outputs

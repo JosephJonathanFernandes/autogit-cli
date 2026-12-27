@@ -1,0 +1,894 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"autogit/internal/config"
+	"autogit/internal/git"
+	"autogit/internal/logger"
+	"autogit/internal/registry"
+	"autogit/internal/runner"
+)
+
+// Version is the current AutoGit CLI version.
+const Version = "v0.3.0"
+
+// Options configures CLI execution (primarily for testing).
+type Options struct {
+	WorkDir string
+	Stdin   io.Reader
+	Stdout  io.Writer
+	Stderr  io.Writer
+}
+
+// Execute runs the AutoGit CLI with the provided arguments and returns an exit code.
+func Execute(ctx context.Context, args []string, opts Options) int {
+	if opts.WorkDir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			fmt.Fprintf(defaultWriter(opts.Stderr, os.Stderr), "error: determine working directory: %v\n", err)
+			return 1
+		}
+		opts.WorkDir = wd
+	}
+	stdout := defaultWriter(opts.Stdout, os.Stdout)
+	stderr := defaultWriter(opts.Stderr, os.Stderr)
+	stdin := opts.Stdin
+	if stdin == nil {
+		stdin = os.Stdin
+	}
+
+	if len(args) == 0 {
+		printUsage(stdout)
+		return 0
+	}
+
+	cmd := args[0]
+	cmdArgs := args[1:]
+
+	var err error
+	switch cmd {
+	case "init":
+		err = cmdInit(ctx, opts.WorkDir, cmdArgs, stdout)
+	case "start":
+		err = cmdStart(ctx, opts.WorkDir, cmdArgs, stdin, stdout)
+	case "stop":
+		err = cmdStop(ctx, opts.WorkDir, stdout)
+	case "status":
+		err = cmdStatus(ctx, opts.WorkDir, stdout)
+	case "run":
+		err = cmdRun(ctx, opts.WorkDir, cmdArgs, stdin, stdout)
+	case "logs":
+		err = cmdLogs(ctx, opts.WorkDir, cmdArgs, stdout)
+	case "config":
+		err = cmdConfig(opts.WorkDir, cmdArgs, stdout)
+	case "ignore":
+		err = cmdIgnore(ctx, opts.WorkDir, cmdArgs, stdout)
+	case "stats":
+		err = cmdStats(ctx, opts.WorkDir, stdout)
+	case "doctor":
+		err = cmdDoctor(ctx, opts.WorkDir, stdout)
+	case "repos":
+		err = cmdRepos(ctx, opts.WorkDir, cmdArgs, stdout)
+	case "dashboard":
+		err = cmdDashboard(ctx, cmdArgs, stdout)
+	case "version", "--version", "-v":
+		fmt.Fprintf(stdout, "autogit %s\n", Version)
+	case "help", "--help", "-h":
+		printUsage(stdout)
+	default:
+		fmt.Fprintf(stderr, "unknown command: %q\n\n", cmd)
+		printUsage(stderr)
+		return 2
+	}
+
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprintf(w, `AutoGit %s — Safe automatic Git add, commit & push runner
+
+Usage:
+  autogit <command> [options]
+
+Commands:
+  init       Initialize .autogit.json in the current Git project (--force to overwrite)
+  start      Start watching project files (--confirm, --daemon / -d)
+  stop       Gracefully stop a running AutoGit watcher
+  status     Display repository status, branch, remote, and runner state
+  run        Manually execute one cycle (--confirm, --dry-run)
+  logs       Display recent AutoGit activity logs (-n <lines>)
+  stats      Summarize commits, pushes, failures, and skipped files from logs
+  config     Display configuration or update a setting (config set <key> <value>)
+  ignore     Add pattern(s) to .autogitignore
+  doctor     Run preflight health checks for Git, config, remotes, and runner
+  repos      Manage tracked repositories (add, remove, list, start-all, stop-all)
+  dashboard  Show live status table across all registered repositories (--refresh <s>)
+  version    Display AutoGit version
+  help       Show this help message
+`, Version)
+}
+
+func cmdInit(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	force := fs.Bool("force", false, "overwrite existing .autogit.json")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	repo, err := git.Open(ctx, workDir)
+	if err != nil {
+		return err
+	}
+
+	cfgPath := filepath.Join(workDir, config.DefaultFileName)
+	if _, statErr := os.Stat(cfgPath); statErr == nil && !*force {
+		return fmt.Errorf("%s already exists (use --force to overwrite)", config.DefaultFileName)
+	}
+
+	cfg := config.Default()
+	if err := cfg.Save(cfgPath); err != nil {
+		return err
+	}
+
+	fmt.Fprintf(stdout, "Initialized AutoGit configuration at %s\n", cfgPath)
+	fmt.Fprintf(stdout, "Repository root: %s\n", repo.Root)
+	if branch, err := repo.CurrentBranch(ctx); err == nil {
+		fmt.Fprintf(stdout, "Current branch:  %s\n", branch)
+	}
+	if remotes, err := repo.Remotes(ctx); err == nil && len(remotes) > 0 {
+		fmt.Fprintf(stdout, "Remotes:         %s\n", strings.Join(remotes, ", "))
+	} else {
+		fmt.Fprintf(stdout, "Remotes:         (none configured — set up a remote or disable auto_push)\n")
+	}
+	return nil
+}
+
+func cmdStart(ctx context.Context, workDir string, args []string, stdin io.Reader, stdout io.Writer) error {
+	fs := flag.NewFlagSet("start", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	confirm := fs.Bool("confirm", false, "prompt for confirmation before each commit")
+	daemon := fs.Bool("daemon", false, "run AutoGit detached in the background")
+	daemonShort := fs.Bool("d", false, "run AutoGit detached in the background")
+	daemonChild := fs.Bool("daemon-child", false, "internal flag for detached background child")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	wantDaemon := *daemon || *daemonShort
+	if wantDaemon && *confirm {
+		return errors.New("--daemon cannot be combined with --confirm (interactive prompts require a foreground terminal)")
+	}
+
+	repo, gitDir, cfg, err := loadContext(ctx, workDir)
+	if err != nil {
+		return err
+	}
+	if *confirm {
+		cfg.RequireConfirmation = true
+	}
+
+	if wantDaemon {
+		return startDaemon(workDir, gitDir, stdout)
+	}
+
+	if cfg.AutoPush {
+		hasRemote, err := repo.HasRemote(ctx, cfg.Remote)
+		if err != nil {
+			return err
+		}
+		if !hasRemote && !*daemonChild {
+			fmt.Fprintf(stdout, "warning: remote %q is not configured; local commits will be kept until it is added\n", cfg.Remote)
+		}
+	}
+
+	var consoleOut io.Writer = stdout
+	if *daemonChild {
+		consoleOut = nil
+	}
+	lg, err := logger.New(runner.LogFilePath(gitDir), consoleOut)
+	if err != nil {
+		return err
+	}
+	defer lg.Close()
+
+	r := runner.New(repo, gitDir, cfg, lg)
+	r.Input = stdin
+	r.Output = stdout
+
+	if !*daemonChild {
+		fmt.Fprintf(stdout, "Watching %s (press Ctrl+C or run 'autogit stop' to exit)...\n", repo.WorkDir)
+	}
+	return r.Start(ctx)
+}
+
+func startDaemon(workDir, gitDir string, stdout io.Writer) error {
+	if pid, alive := runner.ReadRunningPID(gitDir); alive {
+		return fmt.Errorf("%w (pid %d)", runner.ErrAlreadyRunning, pid)
+	}
+
+	stateDir := runner.StateDir(gitDir)
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		return fmt.Errorf("create state dir: %w", err)
+	}
+	daemonLogPath := filepath.Join(stateDir, "daemon.log")
+	daemonLog, err := os.OpenFile(daemonLogPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return fmt.Errorf("open daemon log: %w", err)
+	}
+	defer daemonLog.Close()
+
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve executable path: %w", err)
+	}
+
+	cmd := exec.Command(exe, "start", "--daemon-child")
+	cmd.Dir = workDir
+	cmd.Stdout = daemonLog
+	cmd.Stderr = daemonLog
+	cmd.SysProcAttr = detachedSysProcAttr()
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start background process: %w", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if pid, alive := runner.ReadRunningPID(gitDir); alive {
+			fmt.Fprintf(stdout, "AutoGit started in background (pid %d). Logs: %s\n", pid, runner.LogFilePath(gitDir))
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	fmt.Fprintf(stdout, "AutoGit background process launched (pid %d). Logs: %s\n", cmd.Process.Pid, runner.LogFilePath(gitDir))
+	return nil
+}
+
+func cmdStop(ctx context.Context, workDir string, stdout io.Writer) error {
+	repo, err := git.Open(ctx, workDir)
+	if err != nil {
+		return err
+	}
+	gitDir, err := repo.GitDir(ctx)
+	if err != nil {
+		return err
+	}
+
+	pid, alive := runner.ReadRunningPID(gitDir)
+	if !alive {
+		if pid > 0 {
+			_ = os.Remove(runner.PIDFilePath(gitDir))
+			fmt.Fprintf(stdout, "AutoGit is not running (cleaned up stale PID %d).\n", pid)
+			return nil
+		}
+		fmt.Fprintln(stdout, "AutoGit is not currently running.")
+		return nil
+	}
+
+	if err := runner.RequestStop(gitDir); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Sent stop signal to AutoGit (pid %d); waiting for graceful shutdown...\n", pid)
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, stillAlive := runner.ReadRunningPID(gitDir); !stillAlive {
+			fmt.Fprintln(stdout, "AutoGit stopped cleanly.")
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return fmt.Errorf("AutoGit (pid %d) did not exit within 10s; it may be finishing a Git operation", pid)
+}
+
+func cmdStatus(ctx context.Context, workDir string, stdout io.Writer) error {
+	gitVer, err := git.CheckGitInstalled(ctx)
+	if err != nil {
+		return err
+	}
+
+	repo, err := git.Open(ctx, workDir)
+	if err != nil {
+		return err
+	}
+	gitDir, err := repo.GitDir(ctx)
+	if err != nil {
+		return err
+	}
+
+	branch, branchErr := repo.CurrentBranch(ctx)
+	if branchErr != nil {
+		branch = fmt.Sprintf("(detached/unknown: %v)", branchErr)
+	}
+
+	remotes, _ := repo.Remotes(ctx)
+	remoteDisplay := "(none)"
+	if len(remotes) > 0 {
+		remoteDisplay = strings.Join(remotes, ", ")
+	}
+
+	st, err := repo.Status(ctx)
+	if err != nil {
+		return err
+	}
+
+	pid, alive := runner.ReadRunningPID(gitDir)
+	runnerState := "stopped"
+	if alive {
+		runnerState = fmt.Sprintf("running (pid %d)", pid)
+	} else if pid > 0 {
+		runnerState = fmt.Sprintf("stopped (stale pid %d)", pid)
+	}
+
+	fmt.Fprintf(stdout, "AutoGit %s\n", Version)
+	fmt.Fprintf(stdout, "Git:             %s\n", gitVer)
+	fmt.Fprintf(stdout, "Repository root: %s\n", repo.Root)
+	fmt.Fprintf(stdout, "Current branch:  %s\n", branch)
+	fmt.Fprintf(stdout, "Remotes:         %s\n", remoteDisplay)
+	fmt.Fprintf(stdout, "Runner state:    %s\n", runnerState)
+	fmt.Fprintf(stdout, "Working tree:    %d staged, %d unstaged, %d untracked, %d conflicted\n",
+		len(st.Staged), len(st.Unstaged), len(st.Untracked), len(st.Conflicted))
+
+	if st.HasStaged() {
+		fmt.Fprintln(stdout, "Note:            Automatic commits will pause while user-staged changes exist in the index.")
+	}
+	if st.HasConflicts() {
+		fmt.Fprintln(stdout, "Note:            Automatic commits will pause until merge conflicts are resolved.")
+	}
+
+	cfgPath := filepath.Join(workDir, config.DefaultFileName)
+	if cfg, err := config.Load(cfgPath); err == nil {
+		fmt.Fprintf(stdout, "Config:          %s (auto_commit=%t, auto_push=%t, confirm=%t, debounce=%ds, max_wait=%ds, remote=%s)\n",
+			config.DefaultFileName, cfg.AutoCommit, cfg.AutoPush, cfg.RequireConfirmation, cfg.DebounceSeconds, cfg.MaxWaitSeconds, cfg.Remote)
+	} else if errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(stdout, "Config:          not initialized (run 'autogit init')\n")
+	} else {
+		fmt.Fprintf(stdout, "Config:          invalid (%v)\n", err)
+	}
+
+	if extra, err := git.LoadAutoGitIgnore(repo.Root); err == nil && len(extra) > 0 {
+		fmt.Fprintf(stdout, "Ignore file:     %s (%d pattern(s))\n", git.AutoGitIgnoreFile, len(extra))
+	}
+
+	fmt.Fprintf(stdout, "Log file:        %s\n", runner.LogFilePath(gitDir))
+	return nil
+}
+
+func cmdRun(ctx context.Context, workDir string, args []string, stdin io.Reader, stdout io.Writer) error {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	confirm := fs.Bool("confirm", false, "prompt for confirmation before committing")
+	dryRun := fs.Bool("dry-run", false, "preview eligible files and commit message without modifying Git state")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	repo, gitDir, cfg, err := loadContext(ctx, workDir)
+	if err != nil {
+		return err
+	}
+	if *confirm {
+		cfg.RequireConfirmation = true
+	}
+
+	var lg *logger.Logger
+	if *dryRun {
+		lg = logger.NewConsoleOnly(io.Discard)
+	} else {
+		lg, err = logger.New(runner.LogFilePath(gitDir), stdout)
+		if err != nil {
+			return err
+		}
+		defer lg.Close()
+	}
+
+	r := runner.New(repo, gitDir, cfg, lg)
+	r.Input = stdin
+	r.Output = stdout
+
+	res, err := r.RunOnceWithOptions(ctx, runner.RunOptions{DryRun: *dryRun})
+	if err != nil {
+		return err
+	}
+
+	if *dryRun {
+		fmt.Fprintln(stdout, "Dry run preview (no files staged, committed, or pushed):")
+		if len(res.StagedFiles) == 0 {
+			fmt.Fprintln(stdout, "  Eligible files: (none)")
+		} else {
+			fmt.Fprintf(stdout, "  Eligible files (%d):\n", len(res.StagedFiles))
+			for _, f := range res.StagedFiles {
+				fmt.Fprintf(stdout, "    - %s\n", f)
+			}
+			fmt.Fprintf(stdout, "  Commit message: %s\n", res.CommitMessage)
+		}
+		if len(res.SkippedSensitive) > 0 {
+			fmt.Fprintf(stdout, "  Skipped sensitive (%d): %s\n", len(res.SkippedSensitive), strings.Join(res.SkippedSensitive, ", "))
+		}
+		if len(res.SkippedIgnored) > 0 {
+			fmt.Fprintf(stdout, "  Skipped ignored (%d): %s\n", len(res.SkippedIgnored), strings.Join(res.SkippedIgnored, ", "))
+		}
+		return nil
+	}
+
+	if res.Declined {
+		fmt.Fprintln(stdout, "Commit cancelled; AutoGit changes were unstaged.")
+		return nil
+	}
+	if res.CommitHash == "" && len(res.StagedFiles) == 0 {
+		fmt.Fprintln(stdout, "No eligible changes to commit.")
+	}
+	return nil
+}
+
+func cmdLogs(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	linesCount := fs.Int("n", 50, "number of recent log lines to display")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	repo, err := git.Open(ctx, workDir)
+	if err != nil {
+		return err
+	}
+	gitDir, err := repo.GitDir(ctx)
+	if err != nil {
+		return err
+	}
+
+	lines, err := logger.ReadRecent(runner.LogFilePath(gitDir), *linesCount)
+	if err != nil {
+		return err
+	}
+	if len(lines) == 0 {
+		fmt.Fprintln(stdout, "No AutoGit logs recorded yet.")
+		return nil
+	}
+	for _, line := range lines {
+		fmt.Fprintln(stdout, line)
+	}
+	return nil
+}
+
+func cmdConfig(workDir string, args []string, stdout io.Writer) error {
+	cfgPath := filepath.Join(workDir, config.DefaultFileName)
+	if len(args) > 0 {
+		if args[0] != "set" || len(args) != 3 {
+			return errors.New("usage: autogit config [set <key> <value>]")
+		}
+		cfg, err := config.Load(cfgPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("%s not found; run 'autogit init' first", config.DefaultFileName)
+			}
+			return err
+		}
+		key, val := args[1], args[2]
+		if err := config.SetValue(&cfg, key, val); err != nil {
+			return err
+		}
+		if err := cfg.Save(cfgPath); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Updated %s = %s in %s\n", key, val, cfgPath)
+		return nil
+	}
+
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(stdout, "%s not found in %s. Showing default settings:\n\n", config.DefaultFileName, workDir)
+			cfg = config.Default()
+		} else {
+			return err
+		}
+	} else {
+		fmt.Fprintf(stdout, "Configuration loaded from %s:\n\n", cfgPath)
+	}
+
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "%s\n\nSettings Reference:\n", string(data))
+	for _, doc := range config.SettingsDocs() {
+		fmt.Fprintf(stdout, "  %-28s %s (default: %s)\n", doc.Key, doc.Description, doc.Default)
+	}
+	return nil
+}
+
+func cmdIgnore(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("usage: autogit ignore <pattern> [pattern...]")
+	}
+	repo, err := git.Open(ctx, workDir)
+	if err != nil {
+		return err
+	}
+	added, err := git.AppendAutoGitIgnore(repo.Root, args)
+	if err != nil {
+		return err
+	}
+	if len(added) == 0 {
+		fmt.Fprintf(stdout, "All specified patterns are already in %s.\n", git.AutoGitIgnoreFile)
+		return nil
+	}
+	fmt.Fprintf(stdout, "Added %d pattern(s) to %s: %s\n", len(added), git.AutoGitIgnoreFile, strings.Join(added, ", "))
+	return nil
+}
+
+func cmdStats(ctx context.Context, workDir string, stdout io.Writer) error {
+	repo, err := git.Open(ctx, workDir)
+	if err != nil {
+		return err
+	}
+	gitDir, err := repo.GitDir(ctx)
+	if err != nil {
+		return err
+	}
+	stats, err := logger.ComputeStats(runner.LogFilePath(gitDir))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "AutoGit %s Activity Stats (%s)\n\n", Version, repo.Root)
+	fmt.Fprintf(stdout, "  Commits created:   %d\n", stats.Commits)
+	fmt.Fprintf(stdout, "  Pushes succeeded:  %d\n", stats.Pushes)
+	fmt.Fprintf(stdout, "  Push failures:     %d\n", stats.PushFailures)
+	fmt.Fprintf(stdout, "  Times paused:      %d\n", stats.Paused)
+	fmt.Fprintf(stdout, "  Sensitive skipped: %d\n", stats.SkippedSensitive)
+	fmt.Fprintf(stdout, "  Total errors:      %d\n", stats.Errors)
+	if stats.LastActivity != "" {
+		fmt.Fprintf(stdout, "  Last activity:     %s\n", stats.LastActivity)
+	} else {
+		fmt.Fprintln(stdout, "  Last activity:     (none yet)")
+	}
+	return nil
+}
+
+func cmdDoctor(ctx context.Context, workDir string, stdout io.Writer) error {
+	failures := 0
+	warnings := 0
+
+	pass := func(label, detail string) {
+		fmt.Fprintf(stdout, "[PASS] %-22s %s\n", label, detail)
+	}
+	warn := func(label, detail string) {
+		warnings++
+		fmt.Fprintf(stdout, "[WARN] %-22s %s\n", label, detail)
+	}
+	fail := func(label, detail string) {
+		failures++
+		fmt.Fprintf(stdout, "[FAIL] %-22s %s\n", label, detail)
+	}
+
+	fmt.Fprintf(stdout, "AutoGit %s Doctor\n\n", Version)
+
+	gitVer, err := git.CheckGitInstalled(ctx)
+	if err != nil {
+		fail("Git installed", err.Error())
+		return fmt.Errorf("doctor found %d failure(s)", failures)
+	}
+	pass("Git installed", gitVer)
+
+	repo, err := git.Open(ctx, workDir)
+	if err != nil {
+		fail("Git repository", err.Error())
+		return fmt.Errorf("doctor found %d failure(s)", failures)
+	}
+	pass("Git repository", repo.Root)
+
+	userName, _ := repo.ConfigValue(ctx, "user.name")
+	userEmail, _ := repo.ConfigValue(ctx, "user.email")
+	if userName != "" && userEmail != "" {
+		pass("Git identity", fmt.Sprintf("%s <%s>", userName, userEmail))
+	} else {
+		warn("Git identity", "user.name or user.email is not configured; commits may fail")
+	}
+
+	cfgPath := filepath.Join(workDir, config.DefaultFileName)
+	cfg, cfgErr := config.Load(cfgPath)
+	if cfgErr != nil {
+		if errors.Is(cfgErr, os.ErrNotExist) {
+			warn("Configuration", fmt.Sprintf("%s not found (run 'autogit init')", config.DefaultFileName))
+		} else {
+			fail("Configuration", cfgErr.Error())
+		}
+		cfg = config.Default()
+	} else {
+		pass("Configuration", fmt.Sprintf("%s is valid", config.DefaultFileName))
+	}
+
+	branch, bErr := repo.CurrentBranch(ctx)
+	if bErr != nil {
+		warn("Current branch", bErr.Error())
+	} else if git.IsProtectedBranch(branch, cfg.ProtectedBranches) {
+		warn("Current branch", fmt.Sprintf("%s (protected — automated commits paused)", branch))
+	} else {
+		pass("Current branch", branch)
+	}
+
+	if cfg.AutoPush {
+		if hasRemote, rErr := repo.HasRemote(ctx, cfg.Remote); rErr == nil && hasRemote {
+			pass("Remote configured", cfg.Remote)
+		} else {
+			warn("Remote configured", fmt.Sprintf("remote %q not found; local commits will be kept", cfg.Remote))
+		}
+	} else {
+		pass("Remote configured", "auto_push disabled")
+	}
+
+	if extra, iErr := git.LoadAutoGitIgnore(repo.Root); iErr != nil {
+		warn(".autogitignore", iErr.Error())
+	} else if len(extra) > 0 {
+		pass(".autogitignore", fmt.Sprintf("%d pattern(s) loaded", len(extra)))
+	} else {
+		pass(".autogitignore", "not present (optional)")
+	}
+
+	if st, sErr := repo.Status(ctx); sErr == nil {
+		switch {
+		case st.HasConflicts():
+			warn("Working tree", fmt.Sprintf("%d conflict(s) detected; AutoGit will pause", len(st.Conflicted)))
+		case st.HasStaged():
+			warn("Working tree", fmt.Sprintf("%d user-staged file(s) detected; AutoGit will pause", len(st.Staged)))
+		default:
+			pass("Working tree", fmt.Sprintf("%d unstaged, %d untracked", len(st.Unstaged), len(st.Untracked)))
+		}
+	}
+
+	if gitDir, gErr := repo.GitDir(ctx); gErr == nil {
+		pid, alive := runner.ReadRunningPID(gitDir)
+		if alive {
+			pass("Runner lock", fmt.Sprintf("running (pid %d)", pid))
+		} else if pid > 0 {
+			warn("Runner lock", fmt.Sprintf("stale PID file (%d); run 'autogit stop' to clean up", pid))
+		} else {
+			pass("Runner lock", "stopped")
+		}
+	}
+
+	fmt.Fprintf(stdout, "\nSummary: %d failure(s), %d warning(s)\n", failures, warnings)
+	if failures > 0 {
+		return fmt.Errorf("doctor found %d failure(s)", failures)
+	}
+	return nil
+}
+
+func cmdRepos(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("usage: autogit repos <add|remove|list|start-all|stop-all> [path]")
+	}
+	storePath, err := registry.DefaultStorePath()
+	if err != nil {
+		return err
+	}
+	reg, err := registry.Load(storePath)
+	if err != nil {
+		return err
+	}
+
+	sub := args[0]
+	target := workDir
+	if len(args) > 1 {
+		target = args[1]
+	}
+
+	switch sub {
+	case "add":
+		repo, err := git.Open(ctx, target)
+		if err != nil {
+			return err
+		}
+		added, err := reg.Add(repo.Root)
+		if err != nil {
+			return err
+		}
+		if err := reg.Save(storePath); err != nil {
+			return err
+		}
+		if added {
+			fmt.Fprintf(stdout, "Registered repository: %s\n", repo.Root)
+		} else {
+			fmt.Fprintf(stdout, "Repository already registered: %s\n", repo.Root)
+		}
+		return nil
+
+	case "remove":
+		absTarget, err := filepath.Abs(target)
+		if err != nil {
+			return err
+		}
+		removed, err := reg.Remove(absTarget)
+		if err != nil {
+			return err
+		}
+		if err := reg.Save(storePath); err != nil {
+			return err
+		}
+		if removed {
+			fmt.Fprintf(stdout, "Removed repository: %s\n", absTarget)
+		} else {
+			fmt.Fprintf(stdout, "Repository was not registered: %s\n", absTarget)
+		}
+		return nil
+
+	case "list":
+		repos := reg.List()
+		if len(repos) == 0 {
+			fmt.Fprintln(stdout, "No repositories registered. Use 'autogit repos add [path]'.")
+			return nil
+		}
+		for _, p := range repos {
+			fmt.Fprintln(stdout, p)
+		}
+		return nil
+
+	case "start-all":
+		repos := reg.List()
+		if len(repos) == 0 {
+			fmt.Fprintln(stdout, "No repositories registered.")
+			return nil
+		}
+		var errs []error
+		for _, p := range repos {
+			fmt.Fprintf(stdout, "Starting %s...\n", p)
+			if err := cmdStart(ctx, p, []string{"--daemon"}, os.Stdin, stdout); err != nil {
+				fmt.Fprintf(stdout, "  skipped/error: %v\n", err)
+				errs = append(errs, fmt.Errorf("%s: %w", p, err))
+			}
+		}
+		return errors.Join(errs...)
+
+	case "stop-all":
+		repos := reg.List()
+		if len(repos) == 0 {
+			fmt.Fprintln(stdout, "No repositories registered.")
+			return nil
+		}
+		var errs []error
+		for _, p := range repos {
+			fmt.Fprintf(stdout, "Stopping %s...\n", p)
+			if err := cmdStop(ctx, p, stdout); err != nil {
+				fmt.Fprintf(stdout, "  error: %v\n", err)
+				errs = append(errs, fmt.Errorf("%s: %w", p, err))
+			}
+		}
+		return errors.Join(errs...)
+
+	default:
+		return fmt.Errorf("unknown repos subcommand %q (expected add, remove, list, start-all, or stop-all)", sub)
+	}
+}
+
+func cmdDashboard(ctx context.Context, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("dashboard", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	refresh := fs.Int("refresh", 0, "refresh interval in seconds (0 prints once)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *refresh < 0 {
+		return fmt.Errorf("refresh must be >= 0, got %d", *refresh)
+	}
+
+	storePath, err := registry.DefaultStorePath()
+	if err != nil {
+		return err
+	}
+	reg, err := registry.Load(storePath)
+	if err != nil {
+		return err
+	}
+
+	render := func() {
+		repos := reg.List()
+		if len(repos) == 0 {
+			fmt.Fprintln(stdout, "AutoGit Dashboard — no repositories registered.")
+			fmt.Fprintln(stdout, "Add one with: autogit repos add [path]")
+			return
+		}
+		statuses := registry.InspectAll(ctx, repos)
+		fmt.Fprintf(stdout, "AutoGit %s Dashboard (%s)\n\n", Version, time.Now().Format("2006-01-02 15:04:05"))
+
+		tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "REPO\tBRANCH\tSTATE\tCHANGES (S/U/?/!)\tCONFIG\tLAST ACTIVITY")
+		for _, s := range statuses {
+			if !s.Valid {
+				fmt.Fprintf(tw, "%s\t-\tinvalid\t-\t-\t%s\n", s.Name, s.Error)
+				continue
+			}
+			state := "stopped"
+			if s.Running {
+				state = fmt.Sprintf("running(%d)", s.PID)
+			}
+			cfgState := "missing"
+			if s.ConfigOK {
+				cfgState = "ok"
+			}
+			last := s.LastLog
+			if len(last) > 60 {
+				last = last[:57] + "..."
+			}
+			if last == "" {
+				last = "-"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%d/%d/%d/%d\t%s\t%s\n",
+				s.Name, s.Branch, state, s.Staged, s.Unstaged, s.Untracked, s.Conflicted, cfgState, last)
+		}
+		_ = tw.Flush()
+	}
+
+	render()
+	if *refresh == 0 {
+		return nil
+	}
+
+	runCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ticker := time.NewTicker(time.Duration(*refresh) * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-runCtx.Done():
+			return nil
+		case <-ticker.C:
+			fmt.Fprintln(stdout)
+			render()
+		}
+	}
+}
+
+func loadContext(ctx context.Context, workDir string) (*git.Repository, string, config.Config, error) {
+	repo, err := git.Open(ctx, workDir)
+	if err != nil {
+		return nil, "", config.Config{}, err
+	}
+	gitDir, err := repo.GitDir(ctx)
+	if err != nil {
+		return nil, "", config.Config{}, err
+	}
+
+	cfgPath := filepath.Join(workDir, config.DefaultFileName)
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, "", config.Config{}, fmt.Errorf("%s not found; run 'autogit init' first", config.DefaultFileName)
+		}
+		return nil, "", config.Config{}, err
+	}
+
+	if extra, err := git.LoadAutoGitIgnore(repo.Root); err == nil && len(extra) > 0 {
+		cfg.Ignore = git.MergeIgnorePatterns(cfg.Ignore, extra)
+	}
+	return repo, gitDir, cfg, nil
+}
+
+func defaultWriter(w, fallback io.Writer) io.Writer {
+	if w != nil {
+		return w
+	}
+	return fallback
+}

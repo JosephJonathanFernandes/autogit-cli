@@ -1,0 +1,231 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func makeTreeWritable(dir string) {
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if !d.IsDir() {
+			_ = os.Chmod(p, 0o644)
+		}
+		return nil
+	})
+}
+
+func setupRepo(t *testing.T) (repoDir, bareRemote string) {
+	t.Helper()
+	base := t.TempDir()
+	t.Cleanup(func() { makeTreeWritable(base) })
+	bareRemote = filepath.Join(base, "remote.git")
+	repoDir = filepath.Join(base, "repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, base, "init", "--bare", bareRemote)
+	runGit(t, repoDir, "init", "-b", "main")
+	runGit(t, repoDir, "config", "user.name", "CLI Test")
+	runGit(t, repoDir, "config", "user.email", "cli@example.com")
+	runGit(t, repoDir, "remote", "add", "origin", bareRemote)
+	runGit(t, repoDir, "config", "remote.origin.receivepack", "git-receive-pack")
+	return repoDir, bareRemote
+}
+
+func TestCLIVersionAndUnknownCommand(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	code := Execute(context.Background(), []string{"version"}, Options{Stdout: &out, Stderr: &errBuf})
+	if code != 0 || !strings.Contains(out.String(), Version) {
+		t.Fatalf("version command failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = Execute(context.Background(), []string{"bogus"}, Options{Stdout: &out, Stderr: &errBuf})
+	if code != 2 || !strings.Contains(errBuf.String(), "unknown command") {
+		t.Fatalf("expected exit 2 for unknown command, got code=%d err=%q", code, errBuf.String())
+	}
+}
+
+func TestCLIInitConfigStatusRunLogsStop(t *testing.T) {
+	repoDir, bareRemote := setupRepo(t)
+	ctx := context.Background()
+
+	run := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := Execute(ctx, args, Options{
+			WorkDir: repoDir,
+			Stdout:  &out,
+			Stderr:  &errBuf,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	// init creates .autogit.json
+	code, out, errOut := run("init")
+	if code != 0 {
+		t.Fatalf("init failed: %d %s %s", code, out, errOut)
+	}
+
+	// second init without --force refuses to overwrite
+	code, _, errOut = run("init")
+	if code == 0 || !strings.Contains(errOut, "already exists") {
+		t.Fatalf("expected init overwrite guard, got code=%d err=%q", code, errOut)
+	}
+
+	// config displays settings reference
+	code, out, errOut = run("config")
+	if code != 0 || !strings.Contains(out, "debounce_seconds") || !strings.Contains(out, "Settings Reference") {
+		t.Fatalf("config failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// status reports branch, remote, runner state
+	code, out, errOut = run("status")
+	if code != 0 || !strings.Contains(out, "main") || !strings.Contains(out, "origin") || !strings.Contains(out, "stopped") {
+		t.Fatalf("status failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// create a file and run manually
+	if err := os.WriteFile(filepath.Join(repoDir, "feature.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut = run("run")
+	if code != 0 {
+		t.Fatalf("run failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if got := runGit(t, bareRemote, "log", "-1", "--pretty=%s", "main"); got != "feat: add .autogit.json and feature.go" {
+		t.Fatalf("unexpected remote commit: %q", got)
+	}
+
+	// logs show recent activity
+	code, out, errOut = run("logs", "-n", "10")
+	if code != 0 || !strings.Contains(out, "committed") || !strings.Contains(out, "pushed") {
+		t.Fatalf("logs failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// stop when not running succeeds cleanly
+	code, out, errOut = run("stop")
+	if code != 0 || !strings.Contains(out, "not currently running") {
+		t.Fatalf("stop failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+}
+
+func TestCLIDryRunDaemonGuardAndReposDashboard(t *testing.T) {
+	t.Setenv("AUTOGIT_HOME", t.TempDir())
+	repoDir, _ := setupRepo(t)
+	ctx := context.Background()
+
+	run := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := Execute(ctx, args, Options{
+			WorkDir: repoDir,
+			Stdout:  &out,
+			Stderr:  &errBuf,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	if code, _, errOut := run("init"); code != 0 {
+		t.Fatalf("init failed: %d %s", code, errOut)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "draft.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// --dry-run previews without modifying index or HEAD
+	code, out, errOut := run("run", "--dry-run")
+	if code != 0 {
+		t.Fatalf("dry-run failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	if !strings.Contains(out, "Dry run preview") || !strings.Contains(out, "draft.go") {
+		t.Fatalf("unexpected dry-run output: %q", out)
+	}
+
+	// --daemon cannot be combined with --confirm
+	code, _, errOut = run("start", "--daemon", "--confirm")
+	if code == 0 || !strings.Contains(errOut, "cannot be combined") {
+		t.Fatalf("expected daemon+confirm rejection, got code=%d err=%q", code, errOut)
+	}
+
+	// repos add, list, dashboard, remove
+	code, out, errOut = run("repos", "add")
+	if code != 0 || !strings.Contains(out, "Registered repository") {
+		t.Fatalf("repos add failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = run("repos", "list")
+	if code != 0 || !strings.Contains(strings.ToLower(out), strings.ToLower(repoDir)) {
+		t.Fatalf("repos list failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = run("dashboard")
+	if code != 0 || !strings.Contains(out, "Dashboard") || !strings.Contains(out, "main") {
+		t.Fatalf("dashboard failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = run("repos", "remove")
+	if code != 0 || !strings.Contains(out, "Removed repository") {
+		t.Fatalf("repos remove failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+}
+
+func TestCLIConfigSetIgnoreStatsAndDoctor(t *testing.T) {
+	repoDir, _ := setupRepo(t)
+	ctx := context.Background()
+
+	run := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := Execute(ctx, args, Options{
+			WorkDir: repoDir,
+			Stdout:  &out,
+			Stderr:  &errBuf,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	if code, _, errOut := run("init"); code != 0 {
+		t.Fatalf("init failed: %d %s", code, errOut)
+	}
+
+	code, out, errOut := run("config", "set", "debounce_seconds", "12")
+	if code != 0 || !strings.Contains(out, "debounce_seconds = 12") {
+		t.Fatalf("config set failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	code, _, errOut = run("config", "set", "debounce_seconds", "0")
+	if code == 0 {
+		t.Fatalf("expected config set validation failure, got code=0 err=%q", errOut)
+	}
+
+	code, out, errOut = run("ignore", "scratch/", "*.tmp")
+	if code != 0 || !strings.Contains(out, ".autogitignore") {
+		t.Fatalf("ignore failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	code, out, errOut = run("stats")
+	if code != 0 || !strings.Contains(out, "Commits created:") {
+		t.Fatalf("stats failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	code, out, errOut = run("doctor")
+	if code != 0 || !strings.Contains(out, "[PASS] Git installed") || !strings.Contains(out, "Summary:") {
+		t.Fatalf("doctor failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+}
