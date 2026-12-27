@@ -229,3 +229,68 @@ func TestCLIConfigSetIgnoreStatsAndDoctor(t *testing.T) {
 		t.Fatalf("doctor failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 }
+
+func TestCLIV04PresetInteractivePauseUndoSyncHistory(t *testing.T) {
+	repoDir, _ := setupRepo(t)
+	runGit(t, repoDir, "config", "remote.origin.uploadpack", "git-upload-pack")
+	ctx := context.Background()
+
+	runWithIn := func(in string, args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := Execute(ctx, args, Options{
+			WorkDir: repoDir,
+			Stdin:   strings.NewReader(in),
+			Stdout:  &out,
+			Stderr:  &errBuf,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	// init --preset go
+	code, out, errOut := runWithIn("", "init", "--preset", "go")
+	if code != 0 || !strings.Contains(out, "Applied preset:  go") {
+		t.Fatalf("init --preset go failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// init --force --interactive
+	code, out, errOut = runWithIn("origin\n\n3\nfalse\nfalse\n", "init", "--force", "--interactive")
+	if code != 0 || !strings.Contains(out, "Initialized AutoGit configuration") {
+		t.Fatalf("init --interactive failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// pause & resume
+	code, out, errOut = runWithIn("", "pause", "--for", "10m", "--reason", "debug")
+	if code != 0 || !strings.Contains(out, "paused") {
+		t.Fatalf("pause failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = runWithIn("", "status")
+	if code != 0 || !strings.Contains(out, "PAUSED") {
+		t.Fatalf("expected PAUSED in status: code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = runWithIn("", "resume")
+	if code != 0 || !strings.Contains(out, "resumed") {
+		t.Fatalf("resume failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// run (local commit only since auto_push=false), history, undo
+	if err := os.WriteFile(filepath.Join(repoDir, "demo.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errOut := runWithIn("", "run"); code != 0 {
+		t.Fatalf("run failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = runWithIn("", "history", "-n", "5")
+	if code != 0 || !strings.Contains(out, "[local]") || !strings.Contains(out, "demo.go") {
+		t.Fatalf("history failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = runWithIn("", "undo")
+	if code != 0 || !strings.Contains(out, "Undid commit") {
+		t.Fatalf("undo failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// sync against empty bare remote succeeds
+	code, out, errOut = runWithIn("", "sync")
+	if code != 0 || !strings.Contains(out, "Fetching origin") {
+		t.Fatalf("sync failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+}

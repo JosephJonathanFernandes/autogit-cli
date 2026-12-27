@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -24,7 +26,7 @@ import (
 )
 
 // Version is the current AutoGit CLI version.
-const Version = "v0.3.0"
+const Version = "v0.4.0"
 
 // Options configures CLI execution (primarily for testing).
 type Options struct {
@@ -62,15 +64,25 @@ func Execute(ctx context.Context, args []string, opts Options) int {
 	var err error
 	switch cmd {
 	case "init":
-		err = cmdInit(ctx, opts.WorkDir, cmdArgs, stdout)
+		err = cmdInit(ctx, opts.WorkDir, cmdArgs, stdin, stdout)
 	case "start":
 		err = cmdStart(ctx, opts.WorkDir, cmdArgs, stdin, stdout)
 	case "stop":
 		err = cmdStop(ctx, opts.WorkDir, stdout)
+	case "pause":
+		err = cmdPause(ctx, opts.WorkDir, cmdArgs, stdout)
+	case "resume":
+		err = cmdResume(ctx, opts.WorkDir, stdout)
 	case "status":
 		err = cmdStatus(ctx, opts.WorkDir, stdout)
 	case "run":
 		err = cmdRun(ctx, opts.WorkDir, cmdArgs, stdin, stdout)
+	case "undo":
+		err = cmdUndo(ctx, opts.WorkDir, stdout)
+	case "sync":
+		err = cmdSync(ctx, opts.WorkDir, stdout)
+	case "history":
+		err = cmdHistory(ctx, opts.WorkDir, cmdArgs, stdout)
 	case "logs":
 		err = cmdLogs(ctx, opts.WorkDir, cmdArgs, stdout)
 	case "config":
@@ -109,11 +121,16 @@ Usage:
   autogit <command> [options]
 
 Commands:
-  init       Initialize .autogit.json in the current Git project (--force to overwrite)
+  init       Initialize .autogit.json (--force, --preset <name>, --interactive / -i)
   start      Start watching project files (--confirm, --daemon / -d)
   stop       Gracefully stop a running AutoGit watcher
+  pause      Temporarily pause automated commits (--for <dur>, --reason <text>)
+  resume     Resume automated commits after a pause
   status     Display repository status, branch, remote, and runner state
   run        Manually execute one cycle (--confirm, --dry-run)
+  undo       Safely undo the latest unpushed local commit (keeps file edits)
+  sync       Fetch remote, fast-forward if behind, and push if ahead
+  history    Show recent commits with [pushed] / [local] status (-n <count>)
   logs       Display recent AutoGit activity logs (-n <lines>)
   stats      Summarize commits, pushes, failures, and skipped files from logs
   config     Display configuration or update a setting (config set <key> <value>)
@@ -126,10 +143,13 @@ Commands:
 `, Version)
 }
 
-func cmdInit(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+func cmdInit(ctx context.Context, workDir string, args []string, stdin io.Reader, stdout io.Writer) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	force := fs.Bool("force", false, "overwrite existing .autogit.json")
+	preset := fs.String("preset", "", "apply preset defaults: "+strings.Join(config.PresetNames(), ", "))
+	interactive := fs.Bool("interactive", false, "prompt interactively for key settings")
+	interactiveShort := fs.Bool("i", false, "prompt interactively for key settings")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -145,11 +165,57 @@ func cmdInit(ctx context.Context, workDir string, args []string, stdout io.Write
 	}
 
 	cfg := config.Default()
+	if strings.TrimSpace(*preset) != "" {
+		if err := config.ApplyPreset(&cfg, *preset); err != nil {
+			return err
+		}
+	}
+
+	if *interactive || *interactiveShort {
+		reader := bufio.NewReader(stdin)
+		prompt := func(label, def string) string {
+			if def != "" {
+				fmt.Fprintf(stdout, "%s [%s]: ", label, def)
+			} else {
+				fmt.Fprintf(stdout, "%s: ", label)
+			}
+			line, _ := reader.ReadString('\n')
+			line = strings.TrimSpace(line)
+			if line == "" {
+				return def
+			}
+			return line
+		}
+
+		cfg.Remote = prompt("Git remote", cfg.Remote)
+		pb := prompt("Protected branches (comma-separated, blank for none)", strings.Join(cfg.ProtectedBranches, ","))
+		if pb != "" {
+			_ = config.SetValue(&cfg, "protected_branches", pb)
+		} else {
+			cfg.ProtectedBranches = nil
+		}
+		deb := prompt("Debounce seconds", strconv.Itoa(cfg.DebounceSeconds))
+		if err := config.SetValue(&cfg, "debounce_seconds", deb); err != nil {
+			return err
+		}
+		ap := prompt("Auto push commits? (true/false)", strconv.FormatBool(cfg.AutoPush))
+		if err := config.SetValue(&cfg, "auto_push", ap); err != nil {
+			return err
+		}
+		rc := prompt("Require confirmation before commit? (true/false)", strconv.FormatBool(cfg.RequireConfirmation))
+		if err := config.SetValue(&cfg, "require_confirmation", rc); err != nil {
+			return err
+		}
+	}
+
 	if err := cfg.Save(cfgPath); err != nil {
 		return err
 	}
 
 	fmt.Fprintf(stdout, "Initialized AutoGit configuration at %s\n", cfgPath)
+	if *preset != "" {
+		fmt.Fprintf(stdout, "Applied preset:  %s\n", *preset)
+	}
 	fmt.Fprintf(stdout, "Repository root: %s\n", repo.Root)
 	if branch, err := repo.CurrentBranch(ctx); err == nil {
 		fmt.Fprintf(stdout, "Current branch:  %s\n", branch)
@@ -160,6 +226,190 @@ func cmdInit(ctx context.Context, workDir string, args []string, stdout io.Write
 		fmt.Fprintf(stdout, "Remotes:         (none configured — set up a remote or disable auto_push)\n")
 	}
 	return nil
+}
+
+func cmdPause(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("pause", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	forDur := fs.String("for", "", "pause duration (e.g. 15m, 1h); omit to pause until resumed")
+	reason := fs.String("reason", "", "optional reason for pausing")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	var dur time.Duration
+	if strings.TrimSpace(*forDur) != "" {
+		var err error
+		dur, err = time.ParseDuration(strings.TrimSpace(*forDur))
+		if err != nil || dur <= 0 {
+			return fmt.Errorf("invalid --for duration %q (examples: 10m, 1h, 30s)", *forDur)
+		}
+	}
+
+	repo, err := git.Open(ctx, workDir)
+	if err != nil {
+		return err
+	}
+	gitDir, err := repo.GitDir(ctx)
+	if err != nil {
+		return err
+	}
+
+	if err := runner.SetPaused(gitDir, dur, *reason); err != nil {
+		return err
+	}
+	if dur > 0 {
+		fmt.Fprintf(stdout, "AutoGit paused for %s (auto-resumes at %s).\n", dur, time.Now().Add(dur).Format("15:04:05"))
+	} else {
+		fmt.Fprintln(stdout, "AutoGit paused until 'autogit resume' is run.")
+	}
+	return nil
+}
+
+func cmdResume(ctx context.Context, workDir string, stdout io.Writer) error {
+	repo, err := git.Open(ctx, workDir)
+	if err != nil {
+		return err
+	}
+	gitDir, err := repo.GitDir(ctx)
+	if err != nil {
+		return err
+	}
+	if err := runner.ClearPaused(gitDir); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "AutoGit resumed.")
+	return nil
+}
+
+func cmdUndo(ctx context.Context, workDir string, stdout io.Writer) error {
+	repo, _, cfg, err := loadContext(ctx, workDir)
+	if err != nil {
+		return err
+	}
+	branch := strings.TrimSpace(cfg.Branch)
+	if branch == "" {
+		branch, err = repo.CurrentBranch(ctx)
+		if err != nil {
+			return err
+		}
+	}
+
+	res, err := repo.UndoLastCommit(ctx, cfg.Remote, branch)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Undid commit %s: %s\n", res.UndoneHash, res.UndoneSubject)
+	fmt.Fprintln(stdout, "Your file edits remain intact in the working tree as unstaged changes.")
+	return nil
+}
+
+func cmdSync(ctx context.Context, workDir string, stdout io.Writer) error {
+	repo, _, cfg, err := loadContext(ctx, workDir)
+	if err != nil {
+		return err
+	}
+	branch := strings.TrimSpace(cfg.Branch)
+	if branch == "" {
+		branch, err = repo.CurrentBranch(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(cfg.Remote) == "" {
+		return errors.New("no remote configured in .autogit.json")
+	}
+
+	fmt.Fprintf(stdout, "Fetching %s...\n", cfg.Remote)
+	if err := repo.Fetch(ctx, cfg.Remote); err != nil {
+		return err
+	}
+
+	ahead, behind, hasUpstream, err := repo.AheadBehind(ctx, cfg.Remote, branch)
+	if err != nil {
+		return err
+	}
+	if !hasUpstream {
+		fmt.Fprintf(stdout, "Remote branch %s/%s does not exist yet.\n", cfg.Remote, branch)
+		if repo.HasCommits(ctx) && cfg.AutoPush {
+			if err := repo.PushWithRetry(ctx, cfg.Remote, branch, git.PushOptions{MaxRetries: cfg.RetryAttempts}); err != nil {
+				return err
+			}
+			fmt.Fprintf(stdout, "Pushed %s to %s/%s.\n", branch, cfg.Remote, branch)
+		}
+		return nil
+	}
+
+	fmt.Fprintf(stdout, "Status vs %s/%s: %d ahead, %d behind\n", cfg.Remote, branch, ahead, behind)
+	if ahead == 0 && behind == 0 {
+		fmt.Fprintln(stdout, "Already up to date.")
+		return nil
+	}
+	if behind > 0 {
+		st, err := repo.Status(ctx)
+		if err != nil {
+			return err
+		}
+		if st.HasStaged() {
+			return git.ErrUserStagedChanges
+		}
+		if err := repo.PullFFOnly(ctx, cfg.Remote, branch); err != nil {
+			return fmt.Errorf("%w (local commits preserved; pull/merge manually)", err)
+		}
+		fmt.Fprintf(stdout, "Fast-forwarded %s from %s/%s.\n", branch, cfg.Remote, branch)
+	}
+	if ahead > 0 && behind == 0 {
+		if err := repo.PushWithRetry(ctx, cfg.Remote, branch, git.PushOptions{MaxRetries: cfg.RetryAttempts}); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Pushed %d commit(s) to %s/%s.\n", ahead, cfg.Remote, branch)
+	}
+	return nil
+}
+
+func cmdHistory(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("history", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	limit := fs.Int("n", 15, "number of recent commits to display")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	repo, err := git.Open(ctx, workDir)
+	if err != nil {
+		return err
+	}
+	remote := "origin"
+	branch := ""
+	if cfg, cErr := config.Load(filepath.Join(workDir, config.DefaultFileName)); cErr == nil {
+		if strings.TrimSpace(cfg.Remote) != "" {
+			remote = cfg.Remote
+		}
+		branch = strings.TrimSpace(cfg.Branch)
+	}
+	if branch == "" {
+		branch, _ = repo.CurrentBranch(ctx)
+	}
+
+	entries, err := repo.RecentHistory(ctx, remote, branch, *limit)
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		fmt.Fprintln(stdout, "No commits yet.")
+		return nil
+	}
+
+	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "HASH\tDATE\tSTATE\tMESSAGE")
+	for _, e := range entries {
+		state := "[local]"
+		if e.Pushed {
+			state = "[pushed]"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", e.Hash, e.Date, state, e.Subject)
+	}
+	return tw.Flush()
 }
 
 func cmdStart(ctx context.Context, workDir string, args []string, stdin io.Reader, stdout io.Writer) error {
@@ -339,6 +589,16 @@ func cmdStatus(ctx context.Context, workDir string, stdout io.Writer) error {
 	} else if pid > 0 {
 		runnerState = fmt.Sprintf("stopped (stale pid %d)", pid)
 	}
+	if ps, paused := runner.ReadPauseState(gitDir); paused {
+		runnerState += " [PAUSED"
+		if ps.Until != nil {
+			runnerState += " until " + ps.Until.Format("15:04:05")
+		}
+		if ps.Reason != "" {
+			runnerState += ": " + ps.Reason
+		}
+		runnerState += "]"
+	}
 
 	fmt.Fprintf(stdout, "AutoGit %s\n", Version)
 	fmt.Fprintf(stdout, "Git:             %s\n", gitVer)
@@ -424,6 +684,9 @@ func cmdRun(ctx context.Context, workDir string, args []string, stdin io.Reader,
 		}
 		if len(res.SkippedSensitive) > 0 {
 			fmt.Fprintf(stdout, "  Skipped sensitive (%d): %s\n", len(res.SkippedSensitive), strings.Join(res.SkippedSensitive, ", "))
+		}
+		if len(res.SkippedLarge) > 0 {
+			fmt.Fprintf(stdout, "  Skipped oversized (%d): %s\n", len(res.SkippedLarge), strings.Join(res.SkippedLarge, ", "))
 		}
 		if len(res.SkippedIgnored) > 0 {
 			fmt.Fprintf(stdout, "  Skipped ignored (%d): %s\n", len(res.SkippedIgnored), strings.Join(res.SkippedIgnored, ", "))
@@ -822,6 +1085,9 @@ func cmdDashboard(ctx context.Context, args []string, stdout io.Writer) error {
 			state := "stopped"
 			if s.Running {
 				state = fmt.Sprintf("running(%d)", s.PID)
+			}
+			if s.Paused {
+				state += "[paused]"
 			}
 			cfgState := "missing"
 			if s.ConfigOK {
