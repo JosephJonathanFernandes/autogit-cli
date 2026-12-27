@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,7 +11,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"autogit/internal/config"
@@ -18,7 +21,7 @@ import (
 	"autogit/internal/shell"
 )
 
-func cmdMemory(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) == 0 {
 		printMemoryUsage(stdout)
 		return nil
@@ -28,6 +31,22 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdout io.Wri
 	subArgs := args[1:]
 
 	switch sub {
+	case "recent":
+		return cmdMemoryRecent(ctx, workDir, subArgs, stdout)
+	case "search":
+		return cmdMemorySearch(ctx, workDir, subArgs, stdout)
+	case "top":
+		return cmdMemoryTop(ctx, workDir, subArgs, stdout)
+	case "stats":
+		return cmdMemoryStats(ctx, workDir, subArgs, stdout)
+	case "repos":
+		return cmdMemoryRepos(ctx, workDir, stdout)
+	case "show":
+		return cmdMemoryShow(ctx, workDir, subArgs, stdout)
+	case "clear":
+		return cmdMemoryClear(ctx, workDir, subArgs, stdin, stdout)
+	case "export":
+		return cmdMemoryExport(ctx, workDir, subArgs, stdout)
 	case "install-shell":
 		return cmdMemoryInstallShell(subArgs, stdout)
 	case "uninstall-shell":
@@ -40,7 +59,7 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdout io.Wri
 		printMemoryUsage(stdout)
 		return nil
 	default:
-		return fmt.Errorf("unknown memory subcommand %q (expected install-shell, uninstall-shell, shell-status, capture)", sub)
+		return fmt.Errorf("unknown memory subcommand %q (expected recent, search, top, stats, repos, show, clear, export, install-shell, uninstall-shell, shell-status, capture)", sub)
 	}
 }
 
@@ -50,13 +69,411 @@ func printMemoryUsage(w io.Writer) {
 Usage:
   autogit memory <subcommand> [options]
 
-Subcommands:
+Query & Management Subcommands:
+  recent            Show recent commands for the current repo (-n, --success, --branch, --repo)
+  search <query>    Search commands in the current repo (-n, --success, --branch, --repo)
+  top               Show most frequent commands in the current repo (-n, --success, --branch, --repo)
+  stats             Show command statistics for the current repo (--repo)
+  repos             List all repositories tracked by RepoMemory
+  show <id>         Show full details for a single command ID (--repo)
+  clear             Delete stored commands for the current repo (--repo, --yes / -y)
+  export            Export repository history (--repo, --format json|text, --limit, --out, --preview)
+
+Shell Integration Subcommands:
   install-shell     Install the PowerShell capture hook (--profile <path>, --binary <path>)
   uninstall-shell   Safely remove the PowerShell capture hook (--profile <path>)
   shell-status      Show PowerShell hook installation status (--profile <path>)
   capture           Internal command used by shell hooks to ingest a completed command
   help              Show this help message
 `)
+}
+
+func cmdMemoryRecent(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory recent", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	limit := fs.Int("n", 20, "maximum commands to show")
+	limitLong := fs.Int("limit", 20, "maximum commands to show")
+	successOnly := fs.Bool("success", false, "show only commands with exit code 0")
+	branch := fs.String("branch", "", "filter by Git branch")
+	repoSel := fs.String("repo", "", "target repository name or path")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"n": true, "limit": true, "branch": true, "repo": true})); err != nil {
+		return err
+	}
+	effLimit := resolveLimit(*limit, *limitLong, fs)
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	if repo == nil {
+		fmt.Fprintln(stdout, "No recorded commands for this repository yet.")
+		return nil
+	}
+
+	cmds, err := store.RecentCommands(ctx, repo.ID, memory.ListOptions{
+		Limit:       effLimit,
+		SuccessOnly: *successOnly,
+		Branch:      *branch,
+	})
+	if err != nil {
+		return err
+	}
+	if len(cmds) == 0 {
+		fmt.Fprintf(stdout, "No matching commands found in %s.\n", repo.DisplayName)
+		return nil
+	}
+	return writeCommandTable(stdout, cmds)
+}
+
+func cmdMemorySearch(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory search", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	limit := fs.Int("n", 20, "maximum commands to show")
+	limitLong := fs.Int("limit", 20, "maximum commands to show")
+	successOnly := fs.Bool("success", false, "show only commands with exit code 0")
+	branch := fs.String("branch", "", "filter by Git branch")
+	repoSel := fs.String("repo", "", "target repository name or path")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"n": true, "limit": true, "branch": true, "repo": true})); err != nil {
+		return err
+	}
+	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if query == "" {
+		return errors.New("usage: autogit memory search <query> [-n <count>] [--success] [--branch <name>] [--repo <name-or-path>]")
+	}
+	effLimit := resolveLimit(*limit, *limitLong, fs)
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	if repo == nil {
+		fmt.Fprintln(stdout, "No recorded commands for this repository yet.")
+		return nil
+	}
+
+	cmds, err := store.SearchCommands(ctx, repo.ID, memory.SearchOptions{
+		Query:       query,
+		Limit:       effLimit,
+		SuccessOnly: *successOnly,
+		Branch:      *branch,
+	})
+	if err != nil {
+		return err
+	}
+	if len(cmds) == 0 {
+		fmt.Fprintf(stdout, "No commands matching %q found in %s.\n", query, repo.DisplayName)
+		return nil
+	}
+	return writeCommandTable(stdout, cmds)
+}
+
+func cmdMemoryTop(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory top", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	limit := fs.Int("n", 15, "maximum commands to show")
+	limitLong := fs.Int("limit", 15, "maximum commands to show")
+	successOnly := fs.Bool("success", false, "count only commands with exit code 0")
+	branch := fs.String("branch", "", "filter by Git branch")
+	repoSel := fs.String("repo", "", "target repository name or path")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"n": true, "limit": true, "branch": true, "repo": true})); err != nil {
+		return err
+	}
+	effLimit := resolveLimit(*limit, *limitLong, fs)
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	if repo == nil {
+		fmt.Fprintln(stdout, "No recorded commands for this repository yet.")
+		return nil
+	}
+
+	tops, err := store.TopCommands(ctx, repo.ID, memory.ListOptions{
+		Limit:       effLimit,
+		SuccessOnly: *successOnly,
+		Branch:      *branch,
+	})
+	if err != nil {
+		return err
+	}
+	if len(tops) == 0 {
+		fmt.Fprintf(stdout, "No commands found in %s.\n", repo.DisplayName)
+		return nil
+	}
+
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "COUNT\tOK\tFAIL\tAVG(ms)\tCOMMAND")
+	for _, tc := range tops {
+		fmt.Fprintf(tw, "%d\t%d\t%d\t%d\t%s\n", tc.Count, tc.SuccessCount, tc.FailureCount, tc.AvgDurationMS, summarizeCommand(tc.Command, 90))
+	}
+	return tw.Flush()
+}
+
+func cmdMemoryStats(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory stats", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	repoSel := fs.String("repo", "", "target repository name or path")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"repo": true})); err != nil {
+		return err
+	}
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	if repo == nil {
+		fmt.Fprintln(stdout, "No recorded commands for this repository yet.")
+		return nil
+	}
+
+	stats, err := store.RepositoryStats(ctx, repo.ID)
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(stdout, "Repository:      %s\n", stats.Repository.DisplayName)
+	fmt.Fprintf(stdout, "Root path:       %s\n", stats.Repository.RootPath)
+	fmt.Fprintf(stdout, "Total commands:  %d\n", stats.TotalCommands)
+	fmt.Fprintf(stdout, "Successful:      %d\n", stats.SuccessCount)
+	fmt.Fprintf(stdout, "Failed:          %d\n", stats.FailureCount)
+	fmt.Fprintf(stdout, "Unique commands: %d\n", stats.UniqueCommands)
+	fmt.Fprintf(stdout, "Sessions:        %d\n", stats.SessionCount)
+	if !stats.FirstCommandAt.IsZero() {
+		fmt.Fprintf(stdout, "First seen:      %s\n", stats.FirstCommandAt.Local().Format("2006-01-02 15:04:05"))
+	}
+	if !stats.LastCommandAt.IsZero() {
+		fmt.Fprintf(stdout, "Last command:    %s\n", stats.LastCommandAt.Local().Format("2006-01-02 15:04:05"))
+	}
+	if len(stats.TopBranches) > 0 {
+		fmt.Fprintln(stdout, "Top branches:")
+		for _, bs := range stats.TopBranches {
+			fmt.Fprintf(stdout, "  - %s (%d)\n", bs.Branch, bs.Count)
+		}
+	}
+	return nil
+}
+
+func cmdMemoryRepos(ctx context.Context, workDir string, stdout io.Writer) error {
+	store, err := openMemoryStore(workDir)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	summaries, err := store.ListRepositorySummaries(ctx)
+	if err != nil {
+		return err
+	}
+	if len(summaries) == 0 {
+		fmt.Fprintln(stdout, "No repositories tracked by RepoMemory yet.")
+		return nil
+	}
+
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tNAME\tCOMMANDS\tLAST SEEN\tROOT PATH")
+	for _, s := range summaries {
+		last := "-"
+		if !s.Repository.LastSeen.IsZero() {
+			last = s.Repository.LastSeen.Local().Format("2006-01-02 15:04")
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%d\t%s\t%s\n", s.Repository.ID, s.Repository.DisplayName, s.CommandCount, last, s.Repository.RootPath)
+	}
+	return tw.Flush()
+}
+
+func cmdMemoryShow(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory show", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	repoSel := fs.String("repo", "", "target repository name or path")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"repo": true})); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: autogit memory show <id> [--repo <name-or-path>]")
+	}
+	id, err := strconv.ParseInt(fs.Arg(0), 10, 64)
+	if err != nil || id <= 0 {
+		return fmt.Errorf("invalid command ID %q", fs.Arg(0))
+	}
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	if repo == nil {
+		return fmt.Errorf("%w: command %d in current repository", memory.ErrNotFound, id)
+	}
+
+	c, err := store.GetCommandByID(ctx, repo.ID, id)
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(stdout, "ID:        %d\n", c.ID)
+	fmt.Fprintf(stdout, "Repo:      %s (%s)\n", repo.DisplayName, repo.RootPath)
+	fmt.Fprintf(stdout, "Branch:    %s\n", c.Branch)
+	fmt.Fprintf(stdout, "Cwd:       %s\n", c.Cwd)
+	fmt.Fprintf(stdout, "Exit code: %d\n", c.ExitCode)
+	fmt.Fprintf(stdout, "Duration:  %dms\n", c.DurationMS)
+	fmt.Fprintf(stdout, "Timestamp: %s\n", c.Timestamp.Local().Format(time.RFC3339))
+	if c.SessionID != "" {
+		fmt.Fprintf(stdout, "Session:   %s\n", c.SessionID)
+	}
+	if c.Source != "" {
+		fmt.Fprintf(stdout, "Source:    %s\n", c.Source)
+	}
+	fmt.Fprintln(stdout, "Command:")
+	fmt.Fprintln(stdout, c.Command)
+	return nil
+}
+
+func cmdMemoryClear(ctx context.Context, workDir string, args []string, stdin io.Reader, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory clear", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	repoSel := fs.String("repo", "", "target repository name or path")
+	yes := fs.Bool("yes", false, "skip confirmation prompt")
+	yesShort := fs.Bool("y", false, "skip confirmation prompt")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"repo": true})); err != nil {
+		return err
+	}
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	if repo == nil {
+		fmt.Fprintln(stdout, "No recorded commands to clear for this repository.")
+		return nil
+	}
+
+	count, err := store.CountCommands(ctx, repo.ID)
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		fmt.Fprintf(stdout, "No recorded commands to clear in %s.\n", repo.DisplayName)
+		return nil
+	}
+
+	if !*yes && !*yesShort {
+		fmt.Fprintf(stdout, "Delete %d stored command(s) for repository %s (%s)? [y/N]: ", count, repo.DisplayName, repo.RootPath)
+		reader := bufio.NewReader(stdin)
+		line, _ := reader.ReadString('\n')
+		ans := strings.ToLower(strings.TrimSpace(line))
+		if ans != "y" && ans != "yes" {
+			fmt.Fprintln(stdout, "Cancelled; no commands deleted.")
+			return nil
+		}
+	}
+
+	deleted, err := store.ClearRepositoryCommands(ctx, repo.ID)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Deleted %d command(s) from %s.\n", deleted, repo.DisplayName)
+	return nil
+}
+
+func cmdMemoryExport(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory export", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	repoSel := fs.String("repo", "", "target repository name or path")
+	format := fs.String("format", "json", "export format: json or text")
+	limit := fs.Int("limit", 1000, "maximum commands to export")
+	outPath := fs.String("out", "", "write export to file path instead of stdout")
+	preview := fs.Bool("preview", false, "show a brief preview without writing a file")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"repo": true, "format": true, "limit": true, "out": true})); err != nil {
+		return err
+	}
+
+	fmtName := strings.ToLower(strings.TrimSpace(*format))
+	if fmtName != "json" && fmtName != "text" {
+		return fmt.Errorf("unsupported export format %q (expected json or text)", *format)
+	}
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	if repo == nil {
+		fmt.Fprintln(stdout, "No recorded commands to export for this repository.")
+		return nil
+	}
+
+	cmds, err := store.RecentCommands(ctx, repo.ID, memory.ListOptions{Limit: *limit})
+	if err != nil {
+		return err
+	}
+
+	if *preview {
+		fmt.Fprintf(stdout, "Export preview for %s (%s)\n", repo.DisplayName, repo.RootPath)
+		fmt.Fprintf(stdout, "Format:   %s\n", fmtName)
+		fmt.Fprintf(stdout, "Commands: %d\n", len(cmds))
+		sample := cmds
+		if len(sample) > 5 {
+			sample = sample[:5]
+		}
+		if len(sample) > 0 {
+			fmt.Fprintln(stdout, "Sample (newest first):")
+			for _, c := range sample {
+				fmt.Fprintf(stdout, "  [%d] (exit=%d) %s\n", c.ID, c.ExitCode, summarizeCommand(c.Command, 80))
+			}
+		}
+		return nil
+	}
+
+	var payload []byte
+	if fmtName == "json" {
+		doc := struct {
+			Repository memory.Repository `json:"repository"`
+			ExportedAt time.Time         `json:"exported_at"`
+			Commands   []memory.Command  `json:"commands"`
+		}{
+			Repository: *repo,
+			ExportedAt: time.Now().UTC(),
+			Commands:   cmds,
+		}
+		payload, err = json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			return fmt.Errorf("marshal export JSON: %w", err)
+		}
+		payload = append(payload, '\n')
+	} else {
+		var b strings.Builder
+		for _, c := range cmds {
+			fmt.Fprintf(&b, "%s\t%d\t%s\t%s\n", c.Timestamp.UTC().Format(time.RFC3339), c.ExitCode, c.Branch, strings.ReplaceAll(c.Command, "\n", `\n`))
+		}
+		payload = []byte(b.String())
+	}
+
+	if target := strings.TrimSpace(*outPath); target != "" {
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return fmt.Errorf("create export directory: %w", err)
+		}
+		if err := os.WriteFile(target, payload, 0o644); err != nil {
+			return fmt.Errorf("write export file %q: %w", target, err)
+		}
+		fmt.Fprintf(stdout, "Exported %d command(s) from %s to %s\n", len(cmds), repo.DisplayName, target)
+		return nil
+	}
+
+	_, err = stdout.Write(payload)
+	return err
 }
 
 func cmdMemoryInstallShell(args []string, stdout io.Writer) error {
@@ -221,6 +638,122 @@ func cmdMemoryCapture(ctx context.Context, workDir string, args []string) error 
 		return nil
 	}
 	return err
+}
+
+func openMemoryStore(workDir string) (*memory.SQLiteStore, error) {
+	memCfg := loadRepoMemoryConfig(workDir)
+	dbPath, err := memory.ResolveDBPath(memCfg.cfg.Storage.Path)
+	if err != nil {
+		return nil, err
+	}
+	return memory.Open(dbPath)
+}
+
+func openMemoryStoreAndRepo(ctx context.Context, workDir, repoSelector string) (*memory.SQLiteStore, *memory.Repository, error) {
+	sel := strings.TrimSpace(repoSelector)
+	if sel != "" {
+		store, err := openMemoryStore(workDir)
+		if err != nil {
+			return nil, nil, err
+		}
+		repo, err := store.ResolveRepository(ctx, sel)
+		if err != nil {
+			_ = store.Close()
+			return nil, nil, err
+		}
+		return store, repo, nil
+	}
+
+	// Default context is strictly the current Git repository; never fall back to global history.
+	identity, err := memory.DiscoverRepository(ctx, workDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w (run inside a Git repository or specify --repo <name-or-path>)", err)
+	}
+
+	memCfg := loadRepoMemoryConfig(identity.RootPath)
+	dbPath, err := memory.ResolveDBPath(memCfg.cfg.Storage.Path)
+	if err != nil {
+		return nil, nil, err
+	}
+	store, err := memory.Open(dbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	repo, err := store.GetRepositoryByCanonicalPath(ctx, identity.CanonicalPath)
+	if err != nil {
+		if errors.Is(err, memory.ErrNotFound) {
+			return store, nil, nil
+		}
+		_ = store.Close()
+		return nil, nil, err
+	}
+	return store, repo, nil
+}
+
+func writeCommandTable(w io.Writer, cmds []memory.Command) error {
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tTIME\tBRANCH\tEXIT\tCOMMAND")
+	for _, c := range cmds {
+		ts := "-"
+		if !c.Timestamp.IsZero() {
+			ts = c.Timestamp.Local().Format("2006-01-02 15:04")
+		}
+		branch := c.Branch
+		if branch == "" {
+			branch = "-"
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%d\t%s\n", c.ID, ts, branch, c.ExitCode, summarizeCommand(c.Command, 80))
+	}
+	return tw.Flush()
+}
+
+func summarizeCommand(cmd string, maxLen int) string {
+	single := strings.ReplaceAll(cmd, "\r\n", " ↵ ")
+	single = strings.ReplaceAll(single, "\n", " ↵ ")
+	single = strings.TrimSpace(single)
+	runes := []rune(single)
+	if maxLen > 3 && len(runes) > maxLen {
+		return string(runes[:maxLen-3]) + "..."
+	}
+	return single
+}
+
+func resolveLimit(shortVal, longVal int, fs *flag.FlagSet) int {
+	val := shortVal
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "limit" {
+			val = longVal
+		}
+		if f.Name == "n" {
+			val = shortVal
+		}
+	})
+	return val
+}
+
+// reorderFlags moves flags (and their values when listed in valueFlags) ahead of
+// positional arguments so users can run e.g. `autogit memory search docker --repo autogit`.
+func reorderFlags(args []string, valueFlags map[string]bool) []string {
+	var flags, positional []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			positional = append(positional, args[i:]...)
+			break
+		}
+		if strings.HasPrefix(arg, "-") && arg != "-" {
+			flags = append(flags, arg)
+			name := strings.TrimLeft(arg, "-")
+			if !strings.Contains(name, "=") && valueFlags[name] && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		positional = append(positional, arg)
+	}
+	return append(flags, positional...)
 }
 
 type repoMemorySettings struct {

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"autogit/internal/memory"
 )
@@ -147,4 +149,169 @@ func TestCLIMemoryCaptureAndOptOuts(t *testing.T) {
 	if len(cmds) != 1 || cmds[0].Command != multiline || cmds[0].DurationMS != 125 {
 		t.Fatalf("unexpected captured commands: %+v", cmds)
 	}
+}
+
+func TestCLIMemoryQueryAndManagementCommands(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AUTOGIT_HOME", home)
+	ctx := context.Background()
+
+	repoA, _ := setupRepo(t)
+	repoB, _ := setupRepo(t)
+	nonGitDir := t.TempDir()
+
+	dbPath := filepath.Join(home, memory.DefaultDBFileName)
+	store, err := memory.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open memory db: %v", err)
+	}
+	now := time.Now().UTC()
+	var idMultiline int64
+	var idRepoB int64
+	multiline := "go test ./...\nif ($LASTEXITCODE -ne 0) { exit 1 }"
+	for i, spec := range []struct {
+		dir string
+		cmd string
+		ec  int
+	}{
+		{repoA, "docker compose up", 0},
+		{repoA, "go test ./...", 0},
+		{repoA, "go test ./...", 1},
+		{repoA, multiline, 0},
+		{repoB, "docker run alpine", 0},
+	} {
+		res, err := memory.Ingest(ctx, store, memory.IngestInput{
+			Command:   spec.cmd,
+			Cwd:       spec.dir,
+			ExitCode:  spec.ec,
+			SessionID: "sess-m3",
+			Shell:     "pwsh",
+			Timestamp: now.Add(time.Duration(i) * 5 * time.Second),
+		})
+		if err != nil {
+			_ = store.Close()
+			t.Fatalf("seed ingest %q failed: %v", spec.cmd, err)
+		}
+		if spec.cmd == multiline {
+			idMultiline = res.Command.ID
+		}
+		if spec.dir == repoB {
+			idRepoB = res.Command.ID
+		}
+	}
+	_ = store.Close()
+
+	run := func(workDir, input string, args ...string) (int, string, string) {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		code := Execute(ctx, args, Options{
+			WorkDir: workDir,
+			Stdin:   strings.NewReader(input),
+			Stdout:  &out,
+			Stderr:  &errBuf,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	// 1. recent inside repoA shows only repoA commands.
+	code, out, errStr := run(repoA, "", "memory", "recent", "-n", "10")
+	if code != 0 {
+		t.Fatalf("recent failed (code=%d): %s", code, errStr)
+	}
+	if !strings.Contains(out, "docker compose up") || strings.Contains(out, "alpine") {
+		t.Fatalf("recent isolation failed:\n%s", out)
+	}
+
+	// 2. recent --success hides failed command.
+	code, out, errStr = run(repoA, "", "memory", "recent", "--success")
+	if code != 0 || strings.Contains(out, "\t1\t") {
+		t.Fatalf("recent --success failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+
+	// 3. recent outside Git repo without --repo MUST fail (never return global history).
+	code, out, _ = run(nonGitDir, "", "memory", "recent")
+	if code == 0 || strings.Contains(out, "docker") {
+		t.Fatalf("expected non-git recent to fail without leaking history, code=%d out=%s", code, out)
+	}
+
+	// 4. search with positional query BEFORE --repo flag.
+	code, out, errStr = run(nonGitDir, "", "memory", "search", "docker", "--repo", repoB)
+	if code != 0 {
+		t.Fatalf("search --repo failed (code=%d): %s", code, errStr)
+	}
+	if !strings.Contains(out, "docker run alpine") || strings.Contains(out, "compose") {
+		t.Fatalf("search isolation failed:\n%s", out)
+	}
+
+	// 5. top shows frequency count.
+	code, out, errStr = run(repoA, "", "memory", "top", "-n", "5")
+	if code != 0 || !strings.Contains(out, "go test ./...") {
+		t.Fatalf("top failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+
+	// 6. stats shows totals.
+	code, out, errStr = run(repoA, "", "memory", "stats")
+	if code != 0 || !strings.Contains(out, "Total commands:  4") {
+		t.Fatalf("stats failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+
+	// 7. repos lists both tracked repos.
+	code, out, errStr = run(nonGitDir, "", "memory", "repos")
+	if code != 0 || !strings.Contains(out, filepath.Base(repoA)) || !strings.Contains(out, filepath.Base(repoB)) {
+		t.Fatalf("repos failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+
+	// 8. show displays full multiline command in own repo, fails for foreign command ID.
+	code, out, errStr = run(repoA, "", "memory", "show", strconvFormat(idMultiline))
+	if code != 0 || !strings.Contains(out, multiline) {
+		t.Fatalf("show failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+	code, _, _ = run(repoA, "", "memory", "show", strconvFormat(idRepoB))
+	if code == 0 {
+		t.Fatal("expected show of foreign repo command ID to fail")
+	}
+
+	// 9. export --preview, json --out, and text format.
+	code, out, errStr = run(repoA, "", "memory", "export", "--preview")
+	if code != 0 || !strings.Contains(out, "Commands: 4") {
+		t.Fatalf("export --preview failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+	exportPath := filepath.Join(t.TempDir(), "export.json")
+	code, _, errStr = run(repoA, "", "memory", "export", "--format", "json", "--out", exportPath)
+	if code != 0 {
+		t.Fatalf("export json --out failed (code=%d): %s", code, errStr)
+	}
+	exportBytes, err := os.ReadFile(exportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exported struct {
+		Commands []memory.Command `json:"commands"`
+	}
+	if err := json.Unmarshal(exportBytes, &exported); err != nil || len(exported.Commands) != 4 {
+		t.Fatalf("invalid exported JSON (err=%v, len=%d)", err, len(exported.Commands))
+	}
+	code, out, errStr = run(repoA, "", "memory", "export", "--format", "text")
+	if code != 0 || !strings.Contains(out, "docker compose up") {
+		t.Fatalf("export text failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+
+	// 10. clear declined preserves history; clear --yes removes only repoA.
+	code, out, errStr = run(repoA, "n\n", "memory", "clear")
+	if code != 0 || !strings.Contains(out, "Cancelled") {
+		t.Fatalf("clear cancel failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+	code, out, errStr = run(repoA, "", "memory", "clear", "--yes")
+	if code != 0 || !strings.Contains(out, "Deleted 4 command(s)") {
+		t.Fatalf("clear --yes failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+	code, out, errStr = run(repoB, "", "memory", "recent")
+	if code != 0 || !strings.Contains(out, "docker run alpine") {
+		t.Fatalf("clearing repoA must not affect repoB (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+}
+
+func strconvFormat(id int64) string {
+	b, _ := json.Marshal(id)
+	return string(b)
 }
