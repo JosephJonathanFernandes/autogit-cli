@@ -20,8 +20,10 @@ type Config struct {
 	DebounceSeconds          int                `json:"debounce_seconds"`
 	MaxWaitSeconds           int                `json:"max_wait_seconds,omitempty"`
 	MinCommitIntervalSeconds int                `json:"min_commit_interval_seconds,omitempty"`
+	MaxFileSizeMB            int                `json:"max_file_size_mb,omitempty"`
 	AutoCommit               bool               `json:"auto_commit"`
 	AutoPush                 bool               `json:"auto_push"`
+	PullBeforePush           string             `json:"pull_before_push,omitempty"`
 	RequireConfirmation      bool               `json:"require_confirmation"`
 	Remote                   string             `json:"remote"`
 	Branch                   string             `json:"branch"`
@@ -107,8 +109,10 @@ func Default() Config {
 		DebounceSeconds:          5,
 		MaxWaitSeconds:           0,
 		MinCommitIntervalSeconds: 0,
+		MaxFileSizeMB:            50,
 		AutoCommit:               true,
 		AutoPush:                 true,
+		PullBeforePush:           "",
 		RequireConfirmation:      false,
 		Remote:                   "origin",
 		Branch:                   "",
@@ -212,6 +216,14 @@ func (c Config) Validate() error {
 		errs = append(errs, fmt.Errorf("min_commit_interval_seconds must be >= 0, got %d", c.MinCommitIntervalSeconds))
 	}
 
+	if c.MaxFileSizeMB < 0 {
+		errs = append(errs, fmt.Errorf("max_file_size_mb must be >= 0, got %d", c.MaxFileSizeMB))
+	}
+
+	if pbp := strings.TrimSpace(c.PullBeforePush); pbp != "" && pbp != "ff-only" {
+		errs = append(errs, fmt.Errorf("pull_before_push must be \"\" or \"ff-only\", got %q", c.PullBeforePush))
+	}
+
 	if c.RetryAttempts < 0 || c.RetryAttempts > 10 {
 		errs = append(errs, fmt.Errorf("retry_attempts must be between 0 and 10, got %d", c.RetryAttempts))
 	}
@@ -302,6 +314,11 @@ func SettingsDocs() []SettingDoc {
 			Default:     "0",
 		},
 		{
+			Key:         "max_file_size_mb",
+			Description: "Skip staging files larger than this size in MB to prevent accidental huge commits (0 disables).",
+			Default:     "50",
+		},
+		{
 			Key:         "auto_commit",
 			Description: "Automatically create a commit after staging eligible changes.",
 			Default:     "true",
@@ -310,6 +327,11 @@ func SettingsDocs() []SettingDoc {
 			Key:         "auto_push",
 			Description: "Automatically push created commits to the configured remote and branch.",
 			Default:     "true",
+		},
+		{
+			Key:         "pull_before_push",
+			Description: "Optional safe sync before pushing: \"\" (disabled) or \"ff-only\" (fast-forward only).",
+			Default:     `""`,
 		},
 		{
 			Key:         "require_confirmation",

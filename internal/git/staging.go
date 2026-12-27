@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"sort"
@@ -36,6 +37,7 @@ type StageOptions struct {
 	WatchPaths        []string
 	IgnorePatterns    []string
 	SensitivePatterns []string
+	MaxFileSizeBytes  int64
 }
 
 // StageResult reports what AutoGit staged (or would stage in a dry run) and what it deliberately skipped.
@@ -44,6 +46,7 @@ type StageResult struct {
 	SkippedSensitive []string
 	SkippedIgnored   []string
 	SkippedOutside   []string
+	SkippedLarge     []string
 	Changes          map[string]FileChange
 }
 
@@ -177,6 +180,12 @@ func (r *Repository) PreviewEligible(ctx context.Context, opts StageOptions) (*S
 			if IsSensitive(p, opts.SensitivePatterns) {
 				res.SkippedSensitive = append(res.SkippedSensitive, p)
 				continue
+			}
+			if opts.MaxFileSizeBytes > 0 {
+				if info, statErr := os.Stat(absPath); statErr == nil && !info.IsDir() && info.Size() > opts.MaxFileSizeBytes {
+					res.SkippedLarge = append(res.SkippedLarge, p)
+					continue
+				}
 			}
 			candidates = append(candidates, p)
 			res.Changes[p] = ch

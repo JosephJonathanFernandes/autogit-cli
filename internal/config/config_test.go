@@ -219,6 +219,16 @@ func TestValidateErrors(t *testing.T) {
 			},
 			wantErr: "checks.timeout_seconds",
 		},
+		{
+			name:    "negative max_file_size_mb",
+			mutate:  func(c *Config) { c.MaxFileSizeMB = -1 },
+			wantErr: "max_file_size_mb",
+		},
+		{
+			name:    "invalid pull_before_push",
+			mutate:  func(c *Config) { c.PullBeforePush = "rebase" },
+			wantErr: "pull_before_push",
+		},
 	}
 
 	for _, tc := range tests {
@@ -275,5 +285,27 @@ func TestSetValueValidAndInvalid(t *testing.T) {
 	}
 	if err := SetValue(&cfg, "unknown_key", "x"); err == nil {
 		t.Fatal("expected error for unknown key")
+	}
+}
+
+func TestApplyPreset(t *testing.T) {
+	for _, name := range PresetNames() {
+		cfg := Default()
+		if err := ApplyPreset(&cfg, name); err != nil {
+			t.Fatalf("ApplyPreset(%q) failed: %v", name, err)
+		}
+		if len(cfg.ProtectedBranches) == 0 {
+			t.Fatalf("preset %q should set protected_branches", name)
+		}
+	}
+	cfg := Default()
+	if err := ApplyPreset(&cfg, "go"); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Checks.Enabled || len(cfg.Checks.Commands) == 0 {
+		t.Fatalf("go preset should enable checks, got %+v", cfg.Checks)
+	}
+	if err := ApplyPreset(&cfg, "nonexistent"); err == nil {
+		t.Fatal("expected error for unknown preset")
 	}
 }

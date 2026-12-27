@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -118,6 +119,110 @@ func ClassifyPushError(stderr string) *PushError {
 			Hint:      "local commit is preserved; inspect the error details and push manually if needed",
 		}
 	}
+}
+
+// HistoryEntry represents a single commit displayed by `autogit history`.
+type HistoryEntry struct {
+	Hash    string
+	Date    string
+	Subject string
+	Pushed  bool
+}
+
+// Fetch fetches updates from the configured remote.
+func (r *Repository) Fetch(ctx context.Context, remote string) error {
+	_, stderr, err := r.run(ctx, "fetch", remote)
+	if err != nil {
+		return fmt.Errorf("git fetch %s failed: %w (%s)", remote, err, strings.TrimSpace(stderr))
+	}
+	return nil
+}
+
+// PullFFOnly performs a strictly non-destructive fast-forward-only pull.
+// It fails cleanly without merging, rebasing, or discarding changes if branches diverged.
+func (r *Repository) PullFFOnly(ctx context.Context, remote, branch string) error {
+	_, stderr, err := r.run(ctx, "pull", "--ff-only", remote, branch)
+	if err != nil {
+		return fmt.Errorf("fast-forward pull from %s/%s failed: %w (%s)", remote, branch, err, strings.TrimSpace(stderr))
+	}
+	return nil
+}
+
+// AheadBehind returns how many commits local HEAD is ahead of and behind refs/remotes/<remote>/<branch>.
+func (r *Repository) AheadBehind(ctx context.Context, remote, branch string) (ahead int, behind int, hasUpstream bool, err error) {
+	if strings.TrimSpace(remote) == "" || strings.TrimSpace(branch) == "" {
+		return 0, 0, false, nil
+	}
+	remoteRef := fmt.Sprintf("refs/remotes/%s/%s", remote, branch)
+	if _, _, vErr := r.run(ctx, "rev-parse", "--verify", remoteRef); vErr != nil {
+		return 0, 0, false, nil
+	}
+	out, stderr, runErr := r.run(ctx, "rev-list", "--left-right", "--count", fmt.Sprintf("HEAD...%s", remoteRef))
+	if runErr != nil {
+		return 0, 0, true, fmt.Errorf("compute ahead/behind: %w (%s)", runErr, strings.TrimSpace(stderr))
+	}
+	fields := strings.Fields(strings.TrimSpace(out))
+	if len(fields) != 2 {
+		return 0, 0, true, fmt.Errorf("unexpected rev-list output: %q", out)
+	}
+	ahead, _ = strconv.Atoi(fields[0])
+	behind, _ = strconv.Atoi(fields[1])
+	return ahead, behind, true, nil
+}
+
+// RecentHistory returns up to limit recent commits annotated with whether each is pushed to remote/branch.
+func (r *Repository) RecentHistory(ctx context.Context, remote, branch string, limit int) ([]HistoryEntry, error) {
+	if limit <= 0 {
+		limit = 15
+	}
+	if !r.HasCommits(ctx) {
+		return nil, nil
+	}
+
+	unpushed := make(map[string]bool)
+	hasUpstream := false
+	if strings.TrimSpace(remote) != "" && strings.TrimSpace(branch) != "" {
+		remoteRef := fmt.Sprintf("refs/remotes/%s/%s", remote, branch)
+		if _, _, err := r.run(ctx, "rev-parse", "--verify", remoteRef); err == nil {
+			hasUpstream = true
+			out, _, err := r.run(ctx, "rev-list", fmt.Sprintf("%s..HEAD", remoteRef))
+			if err == nil {
+				for _, line := range strings.Split(out, "\n") {
+					h := strings.TrimSpace(line)
+					if h != "" {
+						unpushed[h] = true
+					}
+				}
+			}
+		}
+	}
+
+	out, stderr, err := r.run(ctx, "log", "-n", strconv.Itoa(limit), "--pretty=%H%x1f%h%x1f%ad%x1f%s", "--date=short")
+	if err != nil {
+		return nil, fmt.Errorf("git log failed: %w (%s)", err, strings.TrimSpace(stderr))
+	}
+
+	var entries []HistoryEntry
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\x1f", 4)
+		if len(parts) < 4 {
+			continue
+		}
+		fullHash := parts[0]
+		shortHash := parts[1]
+		pushed := hasUpstream && !unpushed[fullHash]
+		entries = append(entries, HistoryEntry{
+			Hash:    shortHash,
+			Date:    parts[2],
+			Subject: parts[3],
+			Pushed:  pushed,
+		})
+	}
+	return entries, nil
 }
 
 // PushWithRetry pushes the local branch to remote without ever force pushing.

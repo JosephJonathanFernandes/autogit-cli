@@ -479,3 +479,150 @@ func TestIsProtectedBranchAndConfigValue(t *testing.T) {
 		t.Fatalf("expected empty string and nil err for missing key, got %q (%v)", missing, err)
 	}
 }
+
+func TestStageEligibleSkipsOversizedFile(t *testing.T) {
+	ctx := context.Background()
+	repoDir, _ := initTestRepo(t)
+	repo, err := Open(ctx, repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeTestFile(t, filepath.Join(repoDir, "small.txt"), "ok\n")
+	writeTestFile(t, filepath.Join(repoDir, "big.bin"), strings.Repeat("x", 2048))
+
+	res, err := repo.StageEligible(ctx, StageOptions{
+		WatchPaths:       []string{"."},
+		MaxFileSizeBytes: 512,
+	})
+	if err != nil {
+		t.Fatalf("StageEligible failed: %v", err)
+	}
+	if len(res.Staged) != 1 || res.Staged[0] != "small.txt" {
+		t.Fatalf("expected only small.txt staged, got %+v", res.Staged)
+	}
+	if len(res.SkippedLarge) != 1 || res.SkippedLarge[0] != "big.bin" {
+		t.Fatalf("expected big.bin skipped as large, got %+v", res.SkippedLarge)
+	}
+}
+
+func TestUndoLastCommitSafeAndRefusesPushed(t *testing.T) {
+	ctx := context.Background()
+	repoDir, _ := initTestRepo(t)
+	repo, err := Open(ctx, repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	firstPath := filepath.Join(repoDir, "first.go")
+	writeTestFile(t, firstPath, "package main\n")
+	if _, err := repo.StageEligible(ctx, StageOptions{WatchPaths: []string{"."}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Commit(ctx, "feat: add first.go"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.PushWithRetry(ctx, "origin", "main", PushOptions{MaxRetries: 1, BaseDelay: time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Refuses to undo pushed commit.
+	if _, err := repo.UndoLastCommit(ctx, "origin", "main"); !errors.Is(err, ErrCommitAlreadyPushed) {
+		t.Fatalf("expected ErrCommitAlreadyPushed, got %v", err)
+	}
+
+	// Create local unpushed commit and undo it safely.
+	secondPath := filepath.Join(repoDir, "second.go")
+	writeTestFile(t, secondPath, "package main // keep\n")
+	if _, err := repo.StageEligible(ctx, StageOptions{WatchPaths: []string{"."}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Commit(ctx, "feat: add second.go"); err != nil {
+		t.Fatal(err)
+	}
+
+	undone, err := repo.UndoLastCommit(ctx, "origin", "main")
+	if err != nil {
+		t.Fatalf("UndoLastCommit failed: %v", err)
+	}
+	if undone.UndoneSubject != "feat: add second.go" {
+		t.Fatalf("unexpected undone subject: %q", undone.UndoneSubject)
+	}
+	data, err := os.ReadFile(secondPath)
+	if err != nil || string(data) != "package main // keep\n" {
+		t.Fatalf("working tree file must remain intact after undo: %q (%v)", string(data), err)
+	}
+}
+
+func TestAheadBehindFetchPullFFOnlyAndHistory(t *testing.T) {
+	ctx := context.Background()
+	repoDir, bareRemote := initTestRepo(t)
+	runTestGit(t, repoDir, "config", "remote.origin.uploadpack", "git-upload-pack")
+	repo, err := Open(ctx, repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeTestFile(t, filepath.Join(repoDir, "a.go"), "package main\n")
+	if _, err := repo.StageEligible(ctx, StageOptions{WatchPaths: []string{"."}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Commit(ctx, "feat: add a.go"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.PushWithRetry(ctx, "origin", "main", PushOptions{MaxRetries: 1, BaseDelay: time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add a second local-only commit.
+	writeTestFile(t, filepath.Join(repoDir, "b.go"), "package main\n")
+	if _, err := repo.StageEligible(ctx, StageOptions{WatchPaths: []string{"."}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Commit(ctx, "feat: add b.go"); err != nil {
+		t.Fatal(err)
+	}
+
+	ahead, behind, hasUp, err := repo.AheadBehind(ctx, "origin", "main")
+	if err != nil || !hasUp || ahead != 1 || behind != 0 {
+		t.Fatalf("expected ahead=1 behind=0 hasUp=true, got %d %d %v (%v)", ahead, behind, hasUp, err)
+	}
+
+	entries, err := repo.RecentHistory(ctx, "origin", "main", 5)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("expected 2 history entries, got %+v (%v)", entries, err)
+	}
+	if entries[0].Pushed || !entries[1].Pushed {
+		t.Fatalf("expected newest local and older pushed, got %+v", entries)
+	}
+
+	// Push b.go, advance remote from clone, fetch and ff-only pull.
+	if err := repo.PushWithRetry(ctx, "origin", "main", PushOptions{MaxRetries: 1, BaseDelay: time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	otherBase := t.TempDir()
+	t.Cleanup(func() { makeTreeWritable(otherBase) })
+	other := filepath.Join(otherBase, "other")
+	runTestGit(t, otherBase, "clone", "-b", "main", "--upload-pack=git-upload-pack", bareRemote, other)
+	runTestGit(t, other, "config", "user.name", "Other")
+	runTestGit(t, other, "config", "user.email", "other@example.com")
+	runTestGit(t, other, "config", "remote.origin.receivepack", "git-receive-pack")
+	writeTestFile(t, filepath.Join(other, "c.go"), "package main\n")
+	runTestGit(t, other, "add", "c.go")
+	runTestGit(t, other, "commit", "-m", "feat: add c.go")
+	runTestGit(t, other, "push", "origin", "main")
+
+	if err := repo.Fetch(ctx, "origin"); err != nil {
+		t.Fatalf("Fetch failed: %v", err)
+	}
+	ahead, behind, _, err = repo.AheadBehind(ctx, "origin", "main")
+	if err != nil || ahead != 0 || behind != 1 {
+		t.Fatalf("expected ahead=0 behind=1 after fetch, got %d %d (%v)", ahead, behind, err)
+	}
+	if err := repo.PullFFOnly(ctx, "origin", "main"); err != nil {
+		t.Fatalf("PullFFOnly failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "c.go")); err != nil {
+		t.Fatalf("expected c.go after fast-forward pull: %v", err)
+	}
+}

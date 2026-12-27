@@ -64,6 +64,12 @@ func SetValue(cfg *Config, key, rawVal string) error {
 			return err
 		}
 		next.MinCommitIntervalSeconds = v
+	case "max_file_size_mb":
+		v, err := parseInt()
+		if err != nil {
+			return err
+		}
+		next.MaxFileSizeMB = v
 	case "auto_commit":
 		v, err := parseBool()
 		if err != nil {
@@ -76,6 +82,8 @@ func SetValue(cfg *Config, key, rawVal string) error {
 			return err
 		}
 		next.AutoPush = v
+	case "pull_before_push":
+		next.PullBeforePush = trimmed
 	case "require_confirmation":
 		v, err := parseBool()
 		if err != nil {

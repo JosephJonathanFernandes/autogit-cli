@@ -11,8 +11,75 @@ import (
 	"autogit/internal/message"
 )
 
-// ErrNothingToCommit is returned when Commit is called with an empty index.
-var ErrNothingToCommit = errors.New("nothing staged to commit")
+var (
+	// ErrNothingToCommit is returned when Commit is called with an empty index.
+	ErrNothingToCommit = errors.New("nothing staged to commit")
+	// ErrCommitAlreadyPushed is returned when UndoLastCommit refuses to rewrite pushed history.
+	ErrCommitAlreadyPushed = errors.New("HEAD commit is already pushed to remote; refusing to rewrite shared history")
+)
+
+// UndoResult describes a safely undone local commit.
+type UndoResult struct {
+	UndoneHash    string
+	UndoneSubject string
+}
+
+// IsHeadPushed reports whether HEAD is already reachable from refs/remotes/<remote>/<branch>.
+func (r *Repository) IsHeadPushed(ctx context.Context, remote, branch string) (bool, error) {
+	if strings.TrimSpace(remote) == "" || strings.TrimSpace(branch) == "" {
+		return false, nil
+	}
+	remoteRef := fmt.Sprintf("refs/remotes/%s/%s", remote, branch)
+	if _, _, err := r.run(ctx, "rev-parse", "--verify", remoteRef); err != nil {
+		return false, nil
+	}
+	_, stderr, err := r.run(ctx, "merge-base", "--is-ancestor", "HEAD", remoteRef)
+	if err == nil {
+		return true, nil
+	}
+	if strings.TrimSpace(stderr) == "" {
+		return false, nil
+	}
+	return false, fmt.Errorf("check pushed status: %w (%s)", err, strings.TrimSpace(stderr))
+}
+
+// UndoLastCommit safely undoes the latest unpushed local commit using --mixed reset,
+// preserving all working tree file modifications. It refuses to undo pushed commits.
+func (r *Repository) UndoLastCommit(ctx context.Context, remote, branch string) (*UndoResult, error) {
+	if !r.HasCommits(ctx) {
+		return nil, errors.New("no commits to undo")
+	}
+	pushed, err := r.IsHeadPushed(ctx, remote, branch)
+	if err != nil {
+		return nil, err
+	}
+	if pushed {
+		return nil, ErrCommitAlreadyPushed
+	}
+
+	out, stderr, err := r.run(ctx, "log", "-1", "--pretty=%h%x00%s")
+	if err != nil {
+		return nil, fmt.Errorf("inspect HEAD commit: %w (%s)", err, strings.TrimSpace(stderr))
+	}
+	parts := strings.SplitN(strings.TrimSpace(out), "\x00", 2)
+	res := &UndoResult{UndoneHash: parts[0]}
+	if len(parts) > 1 {
+		res.UndoneSubject = parts[1]
+	}
+
+	if _, _, err := r.run(ctx, "rev-parse", "--verify", "HEAD~1"); err == nil {
+		if _, rErr, err := r.run(ctx, "reset", "--mixed", "HEAD~1"); err != nil {
+			return nil, fmt.Errorf("undo commit failed: %w (%s)", err, strings.TrimSpace(rErr))
+		}
+	} else {
+		// Root commit: remove HEAD ref and clear index without touching working tree files.
+		if _, rErr, err := r.run(ctx, "update-ref", "-d", "HEAD"); err != nil {
+			return nil, fmt.Errorf("undo root commit failed: %w (%s)", err, strings.TrimSpace(rErr))
+		}
+		_, _, _ = r.run(ctx, "reset")
+	}
+	return res, nil
+}
 
 // PreviewDiffSummary builds a DiffSummary from previewed eligible paths without modifying the index.
 func (r *Repository) PreviewDiffSummary(ctx context.Context, paths []string, changes map[string]FileChange, prefix string) message.DiffSummary {
