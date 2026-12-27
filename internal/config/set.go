@@ -148,6 +148,48 @@ func SetValue(cfg *Config, key, rawVal string) error {
 			return err
 		}
 		next.AI.TimeoutSeconds = v
+	case "memory.enabled":
+		v, err := parseBool()
+		if err != nil {
+			return err
+		}
+		next.Memory.Enabled = v
+	case "memory.capture.powershell":
+		v, err := parseBool()
+		if err != nil {
+			return err
+		}
+		next.Memory.Capture.PowerShell = v
+	case "memory.storage.type":
+		next.Memory.Storage.Type = trimmed
+	case "memory.storage.path":
+		next.Memory.Storage.Path = trimmed
+	case "memory.privacy.redact_secrets":
+		v, err := parseBool()
+		if err != nil {
+			return err
+		}
+		next.Memory.Privacy.RedactSecrets = v
+	case "memory.privacy.max_command_length":
+		v, err := parseInt()
+		if err != nil {
+			return err
+		}
+		next.Memory.Privacy.MaxCommandLength = v
+	case "memory.privacy.exclude_patterns":
+		next.Memory.Privacy.ExcludePatterns = parseList()
+	case "memory.retention.enabled":
+		v, err := parseBool()
+		if err != nil {
+			return err
+		}
+		next.Memory.Retention.Enabled = v
+	case "memory.retention.max_age_days":
+		v, err := parseInt()
+		if err != nil {
+			return err
+		}
+		next.Memory.Retention.MaxAgeDays = v
 	default:
 		return fmt.Errorf("unknown or unsupported config key %q", key)
 	}

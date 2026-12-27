@@ -28,6 +28,21 @@ func TestDefaultIsValid(t *testing.T) {
 	if len(cfg.SensitivePatterns) == 0 {
 		t.Fatal("expected non-empty default SensitivePatterns")
 	}
+	if cfg.Memory.Enabled {
+		t.Fatal("expected Memory.Enabled to be false by default")
+	}
+	if cfg.Memory.Capture.PowerShell || cfg.Memory.Capture.Bash || cfg.Memory.Capture.Zsh {
+		t.Fatalf("expected all Memory.Capture flags false by default, got %+v", cfg.Memory.Capture)
+	}
+	if cfg.Memory.Storage.Type != "sqlite" {
+		t.Fatalf("expected Memory.Storage.Type=\"sqlite\", got %q", cfg.Memory.Storage.Type)
+	}
+	if !cfg.Memory.Privacy.RedactSecrets || cfg.Memory.Privacy.MaxCommandLength != 4096 {
+		t.Fatalf("unexpected default Memory.Privacy: %+v", cfg.Memory.Privacy)
+	}
+	if cfg.Memory.Retention.Enabled || cfg.Memory.Retention.MaxAgeDays != 0 {
+		t.Fatalf("unexpected default Memory.Retention: %+v", cfg.Memory.Retention)
+	}
 }
 
 func TestSaveAndLoadRoundTrip(t *testing.T) {
@@ -83,6 +98,12 @@ func TestLoadInheritsDefaultsForOmittedFields(t *testing.T) {
 	}
 	if !got.AutoCommit || !got.AutoPush {
 		t.Fatal("expected inherited AutoCommit/AutoPush true")
+	}
+	if got.Memory.Enabled {
+		t.Fatal("expected legacy config without memory section to keep Memory.Enabled=false")
+	}
+	if got.Memory.Storage.Type != "sqlite" || !got.Memory.Privacy.RedactSecrets || got.Memory.Privacy.MaxCommandLength != 4096 {
+		t.Fatalf("expected inherited Memory defaults for legacy config, got %+v", got.Memory)
 	}
 }
 
@@ -229,6 +250,29 @@ func TestValidateErrors(t *testing.T) {
 			mutate:  func(c *Config) { c.PullBeforePush = "rebase" },
 			wantErr: "pull_before_push",
 		},
+		{
+			name:    "invalid memory storage type",
+			mutate:  func(c *Config) { c.Memory.Storage.Type = "postgres" },
+			wantErr: "memory.storage.type",
+		},
+		{
+			name:    "negative memory max_command_length",
+			mutate:  func(c *Config) { c.Memory.Privacy.MaxCommandLength = -5 },
+			wantErr: "memory.privacy.max_command_length",
+		},
+		{
+			name:    "negative memory retention max_age_days",
+			mutate:  func(c *Config) { c.Memory.Retention.MaxAgeDays = -1 },
+			wantErr: "memory.retention.max_age_days",
+		},
+		{
+			name: "memory retention enabled without max_age_days",
+			mutate: func(c *Config) {
+				c.Memory.Retention.Enabled = true
+				c.Memory.Retention.MaxAgeDays = 0
+			},
+			wantErr: "memory.retention.max_age_days",
+		},
 	}
 
 	for _, tc := range tests {
@@ -285,6 +329,61 @@ func TestSetValueValidAndInvalid(t *testing.T) {
 	}
 	if err := SetValue(&cfg, "unknown_key", "x"); err == nil {
 		t.Fatal("expected error for unknown key")
+	}
+
+	if err := SetValue(&cfg, "memory.enabled", "true"); err != nil {
+		t.Fatalf("SetValue memory.enabled failed: %v", err)
+	}
+	if !cfg.Memory.Enabled {
+		t.Fatal("expected Memory.Enabled true")
+	}
+	if err := SetValue(&cfg, "memory.capture.powershell", "true"); err != nil {
+		t.Fatalf("SetValue memory.capture.powershell failed: %v", err)
+	}
+	if !cfg.Memory.Capture.PowerShell {
+		t.Fatal("expected Memory.Capture.PowerShell true")
+	}
+	if err := SetValue(&cfg, "memory.storage.path", "C:/tmp/mem.db"); err != nil {
+		t.Fatalf("SetValue memory.storage.path failed: %v", err)
+	}
+	if cfg.Memory.Storage.Path != "C:/tmp/mem.db" {
+		t.Fatalf("unexpected Memory.Storage.Path: %q", cfg.Memory.Storage.Path)
+	}
+	if err := SetValue(&cfg, "memory.privacy.redact_secrets", "false"); err != nil {
+		t.Fatalf("SetValue memory.privacy.redact_secrets failed: %v", err)
+	}
+	if cfg.Memory.Privacy.RedactSecrets {
+		t.Fatal("expected Memory.Privacy.RedactSecrets false")
+	}
+	if err := SetValue(&cfg, "memory.privacy.max_command_length", "2048"); err != nil {
+		t.Fatalf("SetValue memory.privacy.max_command_length failed: %v", err)
+	}
+	if cfg.Memory.Privacy.MaxCommandLength != 2048 {
+		t.Fatalf("expected 2048, got %d", cfg.Memory.Privacy.MaxCommandLength)
+	}
+	if err := SetValue(&cfg, "memory.privacy.exclude_patterns", "secret*, token*"); err != nil {
+		t.Fatalf("SetValue memory.privacy.exclude_patterns failed: %v", err)
+	}
+	if !reflect.DeepEqual(cfg.Memory.Privacy.ExcludePatterns, []string{"secret*", "token*"}) {
+		t.Fatalf("unexpected ExcludePatterns: %v", cfg.Memory.Privacy.ExcludePatterns)
+	}
+	if err := SetValue(&cfg, "memory.retention.enabled", "true"); err == nil {
+		t.Fatal("expected error enabling retention with max_age_days=0")
+	}
+	if cfg.Memory.Retention.Enabled {
+		t.Fatal("invalid memory.retention.enabled mutated cfg")
+	}
+	if err := SetValue(&cfg, "memory.retention.max_age_days", "30"); err != nil {
+		t.Fatalf("SetValue memory.retention.max_age_days failed: %v", err)
+	}
+	if err := SetValue(&cfg, "memory.retention.enabled", "true"); err != nil {
+		t.Fatalf("SetValue memory.retention.enabled failed: %v", err)
+	}
+	if err := SetValue(&cfg, "memory.storage.type", "mysql"); err == nil {
+		t.Fatal("expected error for unsupported memory.storage.type")
+	}
+	if cfg.Memory.Storage.Type != "sqlite" {
+		t.Fatalf("invalid memory.storage.type mutated cfg: %q", cfg.Memory.Storage.Type)
 	}
 }
 

@@ -34,6 +34,7 @@ type Config struct {
 	Checks                   ChecksConfig       `json:"checks,omitempty"`
 	Notifications            NotificationConfig `json:"notifications,omitempty"`
 	AI                       AIConfig           `json:"ai,omitempty"`
+	Memory                   MemoryConfig       `json:"memory,omitempty"`
 }
 
 // ChecksConfig configures optional pre-commit validation commands run after staging.
@@ -59,6 +60,42 @@ type AIConfig struct {
 	Model          string `json:"model,omitempty"`
 	APIKeyEnv      string `json:"api_key_env,omitempty"`
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
+}
+
+// MemoryConfig configures the optional RepoMemory subsystem.
+// Disabled by default so existing AutoGit behavior is unchanged unless explicitly enabled.
+type MemoryConfig struct {
+	Enabled   bool                  `json:"enabled,omitempty"`
+	Capture   MemoryCaptureConfig   `json:"capture,omitempty"`
+	Storage   MemoryStorageConfig   `json:"storage,omitempty"`
+	Privacy   MemoryPrivacyConfig   `json:"privacy,omitempty"`
+	Retention MemoryRetentionConfig `json:"retention,omitempty"`
+}
+
+// MemoryCaptureConfig controls which shell integrations capture commands into RepoMemory.
+type MemoryCaptureConfig struct {
+	PowerShell bool `json:"powershell,omitempty"`
+	Bash       bool `json:"bash,omitempty"`
+	Zsh        bool `json:"zsh,omitempty"`
+}
+
+// MemoryStorageConfig configures where RepoMemory persists captured command history.
+type MemoryStorageConfig struct {
+	Type string `json:"type,omitempty"`
+	Path string `json:"path,omitempty"`
+}
+
+// MemoryPrivacyConfig controls secret redaction, command truncation, and exclusions.
+type MemoryPrivacyConfig struct {
+	RedactSecrets    bool     `json:"redact_secrets,omitempty"`
+	MaxCommandLength int      `json:"max_command_length,omitempty"`
+	ExcludePatterns  []string `json:"exclude_patterns,omitempty"`
+}
+
+// MemoryRetentionConfig configures optional age-based pruning for stored commands.
+type MemoryRetentionConfig struct {
+	Enabled    bool `json:"enabled,omitempty"`
+	MaxAgeDays int  `json:"max_age_days,omitempty"`
 }
 
 // SettingDoc describes a single configuration field for display in `autogit config`.
@@ -133,6 +170,26 @@ func Default() Config {
 			Endpoint:       "http://localhost:11434/api/generate",
 			Model:          "llama3.2",
 			TimeoutSeconds: 15,
+		},
+		Memory: MemoryConfig{
+			Enabled: false,
+			Capture: MemoryCaptureConfig{
+				PowerShell: false,
+				Bash:       false,
+				Zsh:        false,
+			},
+			Storage: MemoryStorageConfig{
+				Type: "sqlite",
+				Path: "",
+			},
+			Privacy: MemoryPrivacyConfig{
+				RedactSecrets:    true,
+				MaxCommandLength: 4096,
+			},
+			Retention: MemoryRetentionConfig{
+				Enabled:    false,
+				MaxAgeDays: 0,
+			},
 		},
 	}
 }
@@ -275,6 +332,18 @@ func (c Config) Validate() error {
 		if c.AI.TimeoutSeconds < 1 || c.AI.TimeoutSeconds > 120 {
 			errs = append(errs, fmt.Errorf("ai.timeout_seconds must be between 1 and 120, got %d", c.AI.TimeoutSeconds))
 		}
+	}
+
+	if st := strings.ToLower(strings.TrimSpace(c.Memory.Storage.Type)); st != "" && st != "sqlite" {
+		errs = append(errs, fmt.Errorf("memory.storage.type must be \"sqlite\", got %q", c.Memory.Storage.Type))
+	}
+	if c.Memory.Privacy.MaxCommandLength < 0 {
+		errs = append(errs, fmt.Errorf("memory.privacy.max_command_length must be >= 0, got %d", c.Memory.Privacy.MaxCommandLength))
+	}
+	if c.Memory.Retention.MaxAgeDays < 0 {
+		errs = append(errs, fmt.Errorf("memory.retention.max_age_days must be >= 0, got %d", c.Memory.Retention.MaxAgeDays))
+	} else if c.Memory.Retention.Enabled && c.Memory.Retention.MaxAgeDays < 1 {
+		errs = append(errs, fmt.Errorf("memory.retention.max_age_days must be >= 1 when memory.retention.enabled is true, got %d", c.Memory.Retention.MaxAgeDays))
 	}
 
 	return errors.Join(errs...)
@@ -427,6 +496,51 @@ func SettingsDocs() []SettingDoc {
 			Key:         "ai.timeout_seconds",
 			Description: "Request timeout in seconds for AI commit message generation (1-120).",
 			Default:     "15",
+		},
+		{
+			Key:         "memory.enabled",
+			Description: "Enable optional RepoMemory local command history tracking.",
+			Default:     "false",
+		},
+		{
+			Key:         "memory.capture.powershell",
+			Description: "Allow PowerShell shell integration to capture completed commands into RepoMemory.",
+			Default:     "false",
+		},
+		{
+			Key:         "memory.storage.type",
+			Description: "Storage backend for RepoMemory (currently only \"sqlite\").",
+			Default:     `"sqlite"`,
+		},
+		{
+			Key:         "memory.storage.path",
+			Description: "Optional override path for the RepoMemory SQLite database (defaults to ~/.autogit/memory.db).",
+			Default:     `""`,
+		},
+		{
+			Key:         "memory.privacy.redact_secrets",
+			Description: "Redact detected secret values from captured commands before storage.",
+			Default:     "true",
+		},
+		{
+			Key:         "memory.privacy.max_command_length",
+			Description: "Maximum character length stored per captured command (0 disables truncation).",
+			Default:     "4096",
+		},
+		{
+			Key:         "memory.privacy.exclude_patterns",
+			Description: "Additional patterns of commands to exclude from RepoMemory capture.",
+			Default:     `[]`,
+		},
+		{
+			Key:         "memory.retention.enabled",
+			Description: "Enable age-based pruning of stored RepoMemory commands.",
+			Default:     "false",
+		},
+		{
+			Key:         "memory.retention.max_age_days",
+			Description: "Maximum age in days to retain commands when memory.retention.enabled is true.",
+			Default:     "0",
 		},
 	}
 }
