@@ -88,6 +88,7 @@ type IngestResult struct {
 type ListOptions struct {
 	Limit       int
 	SuccessOnly bool
+	Branch      string
 }
 
 // RelocationCandidate reports an existing repository record that shares a

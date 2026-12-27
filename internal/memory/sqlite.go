@@ -517,25 +517,26 @@ func (s *SQLiteStore) RecentCommands(ctx context.Context, repoID int64, opts Lis
 		limit = 20
 	}
 
-	var rows *sql.Rows
-	var err error
+	clauses := []string{"repo_id = ?"}
+	args := []any{repoID}
 	if opts.SuccessOnly {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, repo_id, command, cwd, branch, exit_code, timestamp, session_id, duration_ms, source
-			FROM commands
-			WHERE repo_id = ? AND exit_code = 0
-			ORDER BY timestamp DESC, id DESC
-			LIMIT ?
-		`, repoID, limit)
-	} else {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, repo_id, command, cwd, branch, exit_code, timestamp, session_id, duration_ms, source
-			FROM commands
-			WHERE repo_id = ?
-			ORDER BY timestamp DESC, id DESC
-			LIMIT ?
-		`, repoID, limit)
+		clauses = append(clauses, "exit_code = 0")
 	}
+	if branch := strings.TrimSpace(opts.Branch); branch != "" {
+		clauses = append(clauses, "branch = ?")
+		args = append(args, branch)
+	}
+	args = append(args, limit)
+
+	query := fmt.Sprintf(`
+		SELECT id, repo_id, command, cwd, branch, exit_code, timestamp, session_id, duration_ms, source
+		FROM commands
+		WHERE %s
+		ORDER BY timestamp DESC, id DESC
+		LIMIT ?
+	`, strings.Join(clauses, " AND "))
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query recent commands: %w", err)
 	}
