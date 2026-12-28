@@ -81,7 +81,7 @@ Usage:
 
 Query & Management Subcommands:
   recent            Show recent commands for the current repo (-n, --success, --branch, --repo)
-  search <query>    Search commands in the current repo (-n, --success, --branch, --repo)
+  search <query>    Search commands in the current repo (-n, --success, --branch, --repo, --rank, --nl)
   top               Show most frequent commands in the current repo (-n, --success, --branch, --repo)
   stats             Show command statistics for the current repo (--repo)
   repos             List all repositories tracked by RepoMemory
@@ -95,9 +95,9 @@ Query & Management Subcommands:
   check             Check SQLite DB integrity, schema, FTS5, and pause state (--rebuild-fts)
 
 Shell Integration Subcommands:
-  install-shell     Install the PowerShell capture hook (--profile <path>, --binary <path>)
-  uninstall-shell   Safely remove the PowerShell capture hook (--profile <path>)
-  shell-status      Show PowerShell hook installation status (--profile <path>)
+  install-shell     Install shell capture hook (--shell powershell|bash|zsh, --profile, --binary)
+  uninstall-shell   Safely remove shell capture hook (--shell powershell|bash|zsh, --profile)
+  shell-status      Show shell hook installation and pause status (--shell powershell|bash|zsh, --profile)
   capture           Internal command used by shell hooks to ingest a completed command
   help              Show this help message
 `)
@@ -150,12 +150,14 @@ func cmdMemorySearch(ctx context.Context, workDir string, args []string, stdout 
 	successOnly := fs.Bool("success", false, "show only commands with exit code 0")
 	branch := fs.String("branch", "", "filter by Git branch")
 	repoSel := fs.String("repo", "", "target repository name or path")
+	rank := fs.Bool("rank", false, "rank matches by relevance, frequency, success, and recency")
+	nl := fs.Bool("nl", false, "expand natural-language query terms locally and rank results")
 	if err := fs.Parse(reorderFlags(args, map[string]bool{"n": true, "limit": true, "branch": true, "repo": true})); err != nil {
 		return err
 	}
 	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if query == "" {
-		return errors.New("usage: autogit memory search <query> [-n <count>] [--success] [--branch <name>] [--repo <name-or-path>]")
+		return errors.New("usage: autogit memory search <query> [-n <count>] [--success] [--branch <name>] [--repo <name-or-path>] [--rank] [--nl]")
 	}
 	effLimit := resolveLimit(*limit, *limitLong, fs)
 
@@ -171,10 +173,12 @@ func cmdMemorySearch(ctx context.Context, workDir string, args []string, stdout 
 	}
 
 	cmds, err := store.SearchCommands(ctx, repo.ID, memory.SearchOptions{
-		Query:       query,
-		Limit:       effLimit,
-		SuccessOnly: *successOnly,
-		Branch:      *branch,
+		Query:           query,
+		Limit:           effLimit,
+		SuccessOnly:     *successOnly,
+		Branch:          *branch,
+		Rank:            *rank,
+		NaturalLanguage: *nl,
 	})
 	if err != nil {
 		return err
@@ -761,13 +765,14 @@ func cmdMemoryWorkflowsDelete(ctx context.Context, workDir string, args []string
 func cmdMemoryInstallShell(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("memory install-shell", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	profile := fs.String("profile", "", "PowerShell profile path override")
+	shellName := fs.String("shell", shell.DefaultShell(), "target shell: powershell, bash, or zsh")
+	profile := fs.String("profile", "", "shell profile path override")
 	binary := fs.String("binary", "", "path to autogit executable")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	res, err := shell.InstallPowerShell(shell.InstallOptions{
+	res, err := shell.InstallShell(*shellName, shell.InstallOptions{
 		ProfilePath: *profile,
 		BinaryPath:  *binary,
 	})
@@ -775,56 +780,73 @@ func cmdMemoryInstallShell(args []string, stdout io.Writer) error {
 		return err
 	}
 
-	fmt.Fprintf(stdout, "Installed PowerShell hook script: %s\n", res.ScriptPath)
+	label := shellDisplayName(*shellName)
+	fmt.Fprintf(stdout, "Installed %s hook script: %s\n", label, res.ScriptPath)
 	switch {
 	case res.CreatedProfile:
-		fmt.Fprintf(stdout, "Created PowerShell profile with RepoMemory hook: %s\n", res.ProfilePath)
+		fmt.Fprintf(stdout, "Created %s profile with RepoMemory hook: %s\n", label, res.ProfilePath)
 	case res.ProfileUpdated:
-		fmt.Fprintf(stdout, "Updated PowerShell profile with RepoMemory hook: %s\n", res.ProfilePath)
+		fmt.Fprintf(stdout, "Updated %s profile with RepoMemory hook: %s\n", label, res.ProfilePath)
 	default:
-		fmt.Fprintf(stdout, "PowerShell profile already up to date: %s\n", res.ProfilePath)
+		fmt.Fprintf(stdout, "%s profile already up to date: %s\n", label, res.ProfilePath)
 	}
-	fmt.Fprintf(stdout, "Restart PowerShell or run: . '%s'\n", res.ProfilePath)
+	fmt.Fprintf(stdout, "Restart your shell or source: '%s'\n", res.ProfilePath)
 	return nil
 }
 
 func cmdMemoryUninstallShell(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("memory uninstall-shell", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	profile := fs.String("profile", "", "PowerShell profile path override")
+	shellName := fs.String("shell", shell.DefaultShell(), "target shell: powershell, bash, or zsh")
+	profile := fs.String("profile", "", "shell profile path override")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	res, err := shell.UninstallPowerShell(shell.UninstallOptions{
+	res, err := shell.UninstallShell(*shellName, shell.UninstallOptions{
 		ProfilePath: *profile,
 	})
 	if err != nil {
 		return err
 	}
 
+	label := shellDisplayName(*shellName)
 	if res.ProfileUpdated {
-		fmt.Fprintf(stdout, "Removed RepoMemory block from PowerShell profile: %s\n", res.ProfilePath)
+		fmt.Fprintf(stdout, "Removed RepoMemory block from %s profile: %s\n", label, res.ProfilePath)
 	} else {
-		fmt.Fprintf(stdout, "No RepoMemory block found in PowerShell profile: %s\n", res.ProfilePath)
+		fmt.Fprintf(stdout, "No RepoMemory block found in %s profile: %s\n", label, res.ProfilePath)
 	}
 	if res.ScriptRemoved {
-		fmt.Fprintf(stdout, "Removed PowerShell hook script: %s\n", res.ScriptPath)
+		fmt.Fprintf(stdout, "Removed %s hook script: %s\n", label, res.ScriptPath)
 	} else {
-		fmt.Fprintf(stdout, "PowerShell hook script not present: %s\n", res.ScriptPath)
+		fmt.Fprintf(stdout, "%s hook script not present: %s\n", label, res.ScriptPath)
 	}
 	return nil
+}
+
+func shellDisplayName(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "powershell", "pwsh", "ps":
+		return "PowerShell"
+	case "bash":
+		return "Bash"
+	case "zsh":
+		return "Zsh"
+	default:
+		return name
+	}
 }
 
 func cmdMemoryShellStatus(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("memory shell-status", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	profile := fs.String("profile", "", "PowerShell profile path override")
+	shellName := fs.String("shell", shell.DefaultShell(), "target shell: powershell, bash, or zsh")
+	profile := fs.String("profile", "", "shell profile path override")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	st, err := shell.PowerShellStatus(shell.InstallOptions{
+	st, err := shell.GetShellStatus(*shellName, shell.InstallOptions{
 		ProfilePath: *profile,
 	})
 	if err != nil {

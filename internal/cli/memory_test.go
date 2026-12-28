@@ -462,4 +462,14 @@ func TestCLIMemorySecurityPausePruneCheck(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Integrity check: ok (ok=true)") {
 		t.Fatalf("memory check failed (code=%d, err=%s):\n%s", code, errStr, out)
 	}
+
+	// Ranked and natural-language search flags.
+	code, out, errStr = run("memory", "search", "how do i run tests", "--nl")
+	if code != 0 || !strings.Contains(out, "go test") {
+		t.Fatalf("memory search --nl failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+	code, out, errStr = run("memory", "search", "go test", "--rank")
+	if code != 0 || !strings.Contains(out, "go test") {
+		t.Fatalf("memory search --rank failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
 }

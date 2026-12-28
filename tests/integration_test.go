@@ -15,6 +15,7 @@ import (
 	"autogit/internal/config"
 	"autogit/internal/git"
 	"autogit/internal/logger"
+	"autogit/internal/memory"
 	"autogit/internal/runner"
 )
 
@@ -236,5 +237,103 @@ func TestEndToEndNonFastForwardPreservesLocalCommit(t *testing.T) {
 	head := runGit(t, repoDir, "rev-parse", "--short", "HEAD")
 	if head != res.CommitHash {
 		t.Fatalf("local commit missing: head=%q expected=%q", head, res.CommitHash)
+	}
+}
+
+func TestWatcherAndRepoMemoryCoexistence(t *testing.T) {
+	memHome := t.TempDir()
+	t.Setenv("AUTOGIT_HOME", memHome)
+
+	repoDir, bareRemote, repo, gitDir := setupIntegrationRepo(t)
+	cfg := config.Default()
+	cfg.DebounceSeconds = 1
+
+	var logBuf bytes.Buffer
+	r := runner.New(repo, gitDir, cfg, logger.NewConsoleOnly(&logBuf))
+	r.DebounceDur = 150 * time.Millisecond
+	r.StopPollEvery = 50 * time.Millisecond
+	r.PushBaseDelay = time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- r.Start(ctx)
+	}()
+
+	// Wait for watcher PID lock to appear.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, alive := runner.ReadRunningPID(gitDir); alive {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+
+	// Concurrently ingest RepoMemory commands while modifying a file watched by AutoGit.
+	dbPath, err := memory.DefaultDBPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := memory.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open memory store: %v", err)
+	}
+	defer store.Close()
+
+	memRes, err := memory.Ingest(ctx, store, memory.IngestInput{
+		Command:   "go test ./...",
+		Cwd:       repoDir,
+		SessionID: "sess-coexist",
+		Shell:     "powershell",
+		Timestamp: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("memory.Ingest failed during watcher run: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(repoDir, "coexist.go"), []byte("package main\nfunc Coexist() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify AutoGit committed and pushed cleanly without leaking memory.db into the repo.
+	var remoteFiles string
+	deadline = time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		cmd := exec.Command("git", "show", "--name-only", "--pretty=", "main")
+		cmd.Dir = bareRemote
+		out, runErr := cmd.Output()
+		if runErr == nil && strings.Contains(string(out), "coexist.go") {
+			remoteFiles = string(out)
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !strings.Contains(remoteFiles, "coexist.go") {
+		t.Fatalf("expected coexist.go pushed to bare remote, got %q\nlogs:\n%s", remoteFiles, logBuf.String())
+	}
+	if strings.Contains(remoteFiles, "memory.db") {
+		t.Fatalf("memory.db must never be committed to repository: %q", remoteFiles)
+	}
+
+	// Verify RepoMemory retained its isolated record.
+	cmds, err := store.RecentCommands(ctx, memRes.Repository.ID, memory.ListOptions{Limit: 10})
+	if err != nil || len(cmds) != 1 || cmds[0].Command != "go test ./..." {
+		t.Fatalf("unexpected RepoMemory state during coexistence: %+v (err=%v)", cmds, err)
+	}
+
+	// Clean graceful stop.
+	if err := runner.RequestStop(gitDir); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("runner.Start returned error on stop: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for runner.Start to shut down")
 	}
 }
