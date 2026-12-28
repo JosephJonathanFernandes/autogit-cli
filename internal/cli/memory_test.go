@@ -473,3 +473,85 @@ func TestCLIMemorySecurityPausePruneCheck(t *testing.T) {
 		t.Fatalf("memory search --rank failed (code=%d, err=%s):\n%s", code, errStr, out)
 	}
 }
+
+func TestCLIMemoryRelocateAndImport(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AUTOGIT_HOME", home)
+	ctx := context.Background()
+
+	srcRepo, _ := setupRepo(t)
+	dstRepo, _ := setupRepo(t)
+
+	// Configure a shared remote URL so relocation candidate discovery works.
+	remoteURL := "https://github.com/example/reloc-repo.git"
+	runGit(t, srcRepo, "remote", "set-url", "origin", remoteURL)
+	runGit(t, dstRepo, "remote", "set-url", "origin", remoteURL)
+
+	run := func(workDir string, args ...string) (int, string, string) {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		code := Execute(ctx, args, Options{
+			WorkDir: workDir,
+			Stdout:  &out,
+			Stderr:  &errBuf,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	// Capture two commands in srcRepo (one with a secret that must be redacted).
+	if code, _, errStr := run(srcRepo, "memory", "capture", "--cwd", srcRepo, "--command", "go test ./...", "--session-id", "s1"); code != 0 {
+		t.Fatalf("capture 1 failed: %s", errStr)
+	}
+	if code, _, errStr := run(srcRepo, "memory", "capture", "--cwd", srcRepo, "--command", "API_KEY=sk-1234567890abcdef1234 go vet ./...", "--session-id", "s1"); code != 0 {
+		t.Fatalf("capture 2 failed: %s", errStr)
+	}
+
+	// Export from srcRepo and import into dstRepo.
+	exportPath := filepath.Join(t.TempDir(), "export.json")
+	if code, _, errStr := run(srcRepo, "memory", "export", "--format", "json", "--out", exportPath); code != 0 {
+		t.Fatalf("export failed: %s", errStr)
+	}
+	code, out, errStr := run(dstRepo, "memory", "import", exportPath)
+	if code != 0 || !strings.Contains(out, "Imported 2 command(s)") {
+		t.Fatalf("import failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+	// Re-importing the same file skips duplicates cleanly.
+	code, out, errStr = run(dstRepo, "memory", "import", exportPath)
+	if code != 0 || !strings.Contains(out, "duplicates skipped: 2") {
+		t.Fatalf("re-import dedup failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+
+	// List relocation candidates for the remote URL.
+	code, out, errStr = run(srcRepo, "memory", "relocate", "--candidates")
+	if code != 0 || !strings.Contains(out, filepath.Base(srcRepo)) {
+		t.Fatalf("relocate --candidates failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+
+	// Look up srcRepo ID and relocate it to a moved directory.
+	dbPath := filepath.Join(home, memory.DefaultDBFileName)
+	store, err := memory.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := memory.NormalizeCanonicalPath(srcRepo)
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	repoRec, err := store.GetRepositoryByCanonicalPath(ctx, canonical)
+	_ = store.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	movedPath := filepath.Join(t.TempDir(), "moved-repo")
+	if err := os.Rename(srcRepo, movedPath); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { makeTreeWritable(movedPath) })
+
+	code, out, errStr = run(movedPath, "memory", "relocate", "--id", strconvFormat(repoRec.ID), "--to", movedPath)
+	if code != 0 || !strings.Contains(out, "2 command(s) preserved") {
+		t.Fatalf("relocate --id failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+}

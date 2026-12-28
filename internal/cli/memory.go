@@ -47,6 +47,10 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Read
 		return cmdMemoryClear(ctx, workDir, subArgs, stdin, stdout)
 	case "export":
 		return cmdMemoryExport(ctx, workDir, subArgs, stdout)
+	case "import":
+		return cmdMemoryImport(ctx, workDir, subArgs, stdout)
+	case "relocate":
+		return cmdMemoryRelocate(ctx, workDir, subArgs, stdout)
 	case "workflows", "workflow":
 		return cmdMemoryWorkflows(ctx, workDir, subArgs, stdout)
 	case "pause":
@@ -69,7 +73,7 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Read
 		printMemoryUsage(stdout)
 		return nil
 	default:
-		return fmt.Errorf("unknown memory subcommand %q (expected recent, search, top, stats, repos, show, clear, export, workflows, pause, resume, prune, check, install-shell, uninstall-shell, shell-status, capture)", sub)
+		return fmt.Errorf("unknown memory subcommand %q (expected recent, search, top, stats, repos, show, clear, export, import, relocate, workflows, pause, resume, prune, check, install-shell, uninstall-shell, shell-status, capture)", sub)
 	}
 }
 
@@ -88,6 +92,8 @@ Query & Management Subcommands:
   show <id>         Show full details for a single command ID (--repo)
   clear             Delete stored commands for the current repo (--repo, --yes / -y)
   export            Export repository history (--repo, --format json|text, --limit, --out, --preview)
+  import <file>     Import commands from a JSON export into the current repo (--repo <path>)
+  relocate          Inspect relocation candidates or move a repo record (--candidates, --id <id>, --to <path>)
   workflows         Discover recurring sequences and manage named workflows (discover, list, show, create, rename, delete)
   pause             Pause RepoMemory command capture (--for <dur>, --reason <text>)
   resume            Resume RepoMemory command capture after a pause
@@ -493,6 +499,167 @@ func cmdMemoryExport(ctx context.Context, workDir string, args []string, stdout 
 
 	_, err = stdout.Write(payload)
 	return err
+}
+
+func cmdMemoryImport(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory import", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	repoPathFlag := fs.String("repo", "", "target repository path (defaults to current Git repo)")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"repo": true})); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: autogit memory import <file.json> [--repo <path>]")
+	}
+
+	targetDir := strings.TrimSpace(*repoPathFlag)
+	if targetDir == "" {
+		targetDir = workDir
+	}
+	identity, err := memory.DiscoverRepository(ctx, targetDir)
+	if err != nil {
+		return fmt.Errorf("%w (run inside a Git repository or specify --repo <path>)", err)
+	}
+
+	data, err := os.ReadFile(fs.Arg(0))
+	if err != nil {
+		return fmt.Errorf("read import file %q: %w", fs.Arg(0), err)
+	}
+	var doc struct {
+		Commands []memory.Command `json:"commands"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return fmt.Errorf("parse import JSON %q: %w", fs.Arg(0), err)
+	}
+
+	memCfg := loadRepoMemoryConfig(identity.RootPath)
+	dbPath, err := memory.ResolveDBPath(memCfg.cfg.Storage.Path)
+	if err != nil {
+		return err
+	}
+	store, err := memory.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	privacyOpts := memory.PrivacyOptions{
+		RedactSecrets:    memCfg.cfg.Privacy.RedactSecrets,
+		ExcludeSensitive: memCfg.cfg.Privacy.ExcludeSensitive,
+		ExcludePatterns:  memCfg.cfg.Privacy.ExcludePatterns,
+		MaxCommandLength: memCfg.cfg.Privacy.MaxCommandLength,
+	}
+
+	var imported, duplicates, excluded int
+	for _, c := range doc.Commands {
+		if strings.TrimSpace(c.Command) == "" {
+			continue
+		}
+		source := c.Source
+		if strings.TrimSpace(source) == "" {
+			source = "import"
+		}
+		res, err := memory.Ingest(ctx, store, memory.IngestInput{
+			Command:          c.Command,
+			Cwd:              identity.RootPath,
+			Branch:           c.Branch,
+			ExitCode:         c.ExitCode,
+			Timestamp:        c.Timestamp,
+			SessionID:        c.SessionID,
+			DurationMS:       c.DurationMS,
+			Source:           source,
+			MaxCommandLength: memCfg.cfg.Privacy.MaxCommandLength,
+			Privacy:          privacyOpts,
+		})
+		if err != nil {
+			if errors.Is(err, memory.ErrEmptyCommand) {
+				continue
+			}
+			return err
+		}
+		switch {
+		case res.Excluded:
+			excluded++
+		case res.Duplicate:
+			duplicates++
+		default:
+			imported++
+		}
+	}
+
+	fmt.Fprintf(stdout, "Imported %d command(s) into %s (duplicates skipped: %d, excluded: %d).\n", imported, identity.DisplayName, duplicates, excluded)
+	return nil
+}
+
+func cmdMemoryRelocate(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory relocate", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	candidatesOnly := fs.Bool("candidates", false, "list relocation candidates sharing the current repo's remote URL")
+	repoID := fs.Int64("id", 0, "existing repository ID to relocate")
+	toPath := fs.String("to", "", "new repository root path (defaults to current Git repo root)")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"id": true, "to": true})); err != nil {
+		return err
+	}
+
+	if *repoID > 0 {
+		targetDir := strings.TrimSpace(*toPath)
+		if targetDir == "" {
+			identity, err := memory.DiscoverRepository(ctx, workDir)
+			if err != nil {
+				return fmt.Errorf("%w (specify --to <new-path> or run inside the relocated Git repo)", err)
+			}
+			targetDir = identity.RootPath
+		}
+		store, err := openMemoryStore(targetDir)
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+
+		relocated, err := store.RelocateRepository(ctx, *repoID, targetDir)
+		if err != nil {
+			return err
+		}
+		cnt, _ := store.CountCommands(ctx, relocated.ID)
+		fmt.Fprintf(stdout, "Relocated repository ID %d to %s (%d command(s) preserved).\n", relocated.ID, relocated.RootPath, cnt)
+		return nil
+	}
+
+	_ = candidatesOnly
+	identity, err := memory.DiscoverRepository(ctx, workDir)
+	if err != nil {
+		return fmt.Errorf("%w (run inside a Git repository to inspect relocation candidates)", err)
+	}
+	if strings.TrimSpace(identity.RemoteURL) == "" {
+		fmt.Fprintln(stdout, "Current repository has no origin remote URL configured; cannot search relocation candidates.")
+		return nil
+	}
+
+	store, err := openMemoryStore(identity.RootPath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	candidates, err := store.FindRelocationCandidates(ctx, identity.RemoteURL)
+	if err != nil {
+		return err
+	}
+	if len(candidates) == 0 {
+		fmt.Fprintf(stdout, "No tracked repositories found matching remote %s.\n", identity.RemoteURL)
+		return nil
+	}
+
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tNAME\tOLD PATH EXISTS\tROOT PATH")
+	for _, c := range candidates {
+		fmt.Fprintf(tw, "%d\t%s\t%v\t%s\n", c.Repository.ID, c.Repository.DisplayName, c.OldPathExists, c.Repository.RootPath)
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "\nNote: shared remote clones are never auto-merged. To relocate explicitly, run: autogit memory relocate --id <id> --to <new-path>")
+	return nil
 }
 
 func cmdMemoryWorkflows(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
