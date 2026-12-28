@@ -5,21 +5,110 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
+	"sort"
 	"strings"
+	"time"
 )
 
 // SearchOptions configures repository-scoped command search.
 type SearchOptions struct {
-	Query       string
-	Limit       int
-	SuccessOnly bool
-	Branch      string
+	Query           string
+	Limit           int
+	SuccessOnly     bool
+	Branch          string
+	Rank            bool
+	NaturalLanguage bool
+}
+
+var nlStopWords = map[string]bool{
+	"a": true, "an": true, "and": true, "are": true, "at": true,
+	"command": true, "commands": true, "did": true, "do": true, "find": true,
+	"for": true, "from": true, "how": true, "i": true, "in": true, "is": true,
+	"last": true, "me": true, "my": true, "of": true, "on": true, "repo": true,
+	"repository": true, "run": true, "show": true, "that": true, "the": true,
+	"this": true, "time": true, "to": true, "used": true, "using": true,
+	"was": true, "what": true, "when": true, "where": true, "which": true,
+	"with": true,
+}
+
+var nlSynonyms = map[string][]string{
+	"migrate":    {"migrate", "migration", "alembic", "prisma"},
+	"migration":  {"migrate", "migration", "alembic", "prisma"},
+	"migrations": {"migrate", "migration", "alembic", "prisma"},
+	"database":   {"db", "database", "sql", "sqlite", "postgres", "migrate", "alembic", "prisma"},
+	"db":         {"db", "database", "sql", "sqlite", "postgres", "migrate"},
+	"test":       {"test", "pytest", "ctest", "jest", "vitest"},
+	"tests":      {"test", "pytest", "ctest", "jest", "vitest"},
+	"testing":    {"test", "pytest", "ctest", "jest", "vitest"},
+	"container":  {"docker", "compose", "podman"},
+	"containers": {"docker", "compose", "podman"},
+	"docker":     {"docker", "compose"},
+	"compile":    {"build", "cmake", "compile"},
+	"compiling":  {"build", "cmake", "compile"},
+	"build":      {"build", "cmake", "compile"},
+	"format":     {"gofmt", "fmt", "prettier", "black"},
+	"formatting": {"gofmt", "fmt", "prettier", "black"},
+	"lint":       {"vet", "lint", "eslint", "flake8", "ruff"},
+	"linting":    {"vet", "lint", "eslint", "flake8", "ruff"},
+	"install":    {"install", "pip", "npm", "pnpm", "go"},
+	"deploy":     {"deploy", "release", "publish", "push"},
+}
+
+// ExpandNaturalQuery converts a free-form developer question into a deduplicated
+// list of local search terms using deterministic stop-word removal and synonym
+// expansion. No external APIs or models are ever called.
+func ExpandNaturalQuery(raw string) []string {
+	cleaned := strings.NewReplacer(
+		"?", " ",
+		"!", " ",
+		",", " ",
+		";", " ",
+		"(", " ",
+		")", " ",
+		`"`, " ",
+		"'", " ",
+	).Replace(strings.ToLower(strings.TrimSpace(raw)))
+
+	fields := strings.Fields(cleaned)
+	seen := make(map[string]bool)
+	var terms []string
+	add := func(tok string) {
+		tok = strings.TrimSpace(tok)
+		if tok == "" || seen[tok] {
+			return
+		}
+		seen[tok] = true
+		terms = append(terms, tok)
+	}
+
+	for _, f := range fields {
+		if nlStopWords[f] {
+			continue
+		}
+		add(f)
+		if syns, ok := nlSynonyms[f]; ok {
+			for _, syn := range syns {
+				add(syn)
+			}
+		}
+	}
+
+	// If every word was a stop word, fall back to the original tokens.
+	if len(terms) == 0 {
+		for _, f := range fields {
+			add(f)
+		}
+	}
+	return terms
 }
 
 // SearchCommands searches commands strictly scoped to repoID.
 // When FTS5 is active, it queries commands_fts first using safely quoted tokens;
 // if FTS5 is disabled or returns no rows (e.g. punctuation/path substrings like
 // "./cmd/autogit" or "--test-dir"), it falls back to case-insensitive LIKE.
+// When Rank or NaturalLanguage is true, candidates are scored deterministically by
+// token coverage, exact substring match, frequency, exit success, and recency.
 func (s *SQLiteStore) SearchCommands(ctx context.Context, repoID int64, opts SearchOptions) ([]Command, error) {
 	queryText := strings.TrimSpace(opts.Query)
 	if queryText == "" {
@@ -35,6 +124,10 @@ func (s *SQLiteStore) SearchCommands(ctx context.Context, repoID int64, opts Sea
 		limit = 20
 	}
 
+	if opts.Rank || opts.NaturalLanguage {
+		return s.searchRanked(ctx, repoID, queryText, limit, opts)
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -48,6 +141,121 @@ func (s *SQLiteStore) SearchCommands(ctx context.Context, repoID int64, opts Sea
 	}
 
 	return s.searchLikeLocked(ctx, repoID, queryText, limit, opts.SuccessOnly, opts.Branch)
+}
+
+func (s *SQLiteStore) searchRanked(ctx context.Context, repoID int64, queryText string, limit int, opts SearchOptions) ([]Command, error) {
+	var terms []string
+	if opts.NaturalLanguage {
+		terms = ExpandNaturalQuery(queryText)
+	} else {
+		for _, f := range strings.Fields(strings.ToLower(queryText)) {
+			terms = append(terms, f)
+		}
+	}
+	if len(terms) == 0 {
+		return nil, nil
+	}
+
+	candidateLimit := limit * 10
+	if candidateLimit < 200 {
+		candidateLimit = 200
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var candidates []Command
+	if s.fts5 {
+		if ftsQuery := buildSafeFTS5OrQuery(terms); ftsQuery != "" {
+			results, err := s.searchFTS5Locked(ctx, repoID, ftsQuery, candidateLimit, opts.SuccessOnly, opts.Branch)
+			if err == nil && len(results) > 0 {
+				candidates = results
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		results, err := s.searchLikeAnyLocked(ctx, repoID, terms, candidateLimit, opts.SuccessOnly, opts.Branch)
+		if err != nil {
+			return nil, err
+		}
+		candidates = results
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+
+	// Gather frequency counts strictly within repoID for ranking.
+	freqMap := make(map[string]int, len(candidates))
+	rows, err := s.db.QueryContext(ctx, `SELECT command, COUNT(*) FROM commands WHERE repo_id = ? GROUP BY command`, repoID)
+	if err == nil {
+		for rows.Next() {
+			var cmd string
+			var cnt int
+			if scanErr := rows.Scan(&cmd, &cnt); scanErr == nil {
+				freqMap[cmd] = cnt
+			}
+		}
+		_ = rows.Close()
+	}
+
+	lowerRaw := strings.ToLower(queryText)
+	now := time.Now().UTC()
+
+	type scored struct {
+		cmd   Command
+		score float64
+	}
+	scoredList := make([]scored, 0, len(candidates))
+	for _, c := range candidates {
+		lowerCmd := strings.ToLower(c.Command)
+		matchedTokens := 0
+		for _, tok := range terms {
+			if strings.Contains(lowerCmd, tok) {
+				matchedTokens++
+			}
+		}
+		if matchedTokens == 0 && !strings.Contains(lowerCmd, lowerRaw) {
+			continue
+		}
+
+		coverage := float64(matchedTokens) / float64(len(terms))
+		exactBoost := 0.0
+		if strings.Contains(lowerCmd, lowerRaw) {
+			exactBoost = 2.0
+		}
+		freqScore := math.Log2(1.0 + float64(freqMap[c.Command]))
+		successBonus := 0.0
+		if c.ExitCode == 0 {
+			successBonus = 1.0
+		}
+		ageDays := 0.0
+		if !c.Timestamp.IsZero() && now.After(c.Timestamp) {
+			ageDays = now.Sub(c.Timestamp).Hours() / 24.0
+		}
+		recency := 1.0 / (1.0 + ageDays/7.0)
+
+		total := (coverage * 3.0) + exactBoost + freqScore + successBonus + recency
+		scoredList = append(scoredList, scored{cmd: c, score: total})
+	}
+
+	sort.Slice(scoredList, func(i, j int) bool {
+		if math.Abs(scoredList[i].score-scoredList[j].score) > 1e-9 {
+			return scoredList[i].score > scoredList[j].score
+		}
+		if !scoredList[i].cmd.Timestamp.Equal(scoredList[j].cmd.Timestamp) {
+			return scoredList[i].cmd.Timestamp.After(scoredList[j].cmd.Timestamp)
+		}
+		return scoredList[i].cmd.ID > scoredList[j].cmd.ID
+	})
+
+	if len(scoredList) > limit {
+		scoredList = scoredList[:limit]
+	}
+	out := make([]Command, len(scoredList))
+	for i, sc := range scoredList {
+		out[i] = sc.cmd
+	}
+	return out, nil
 }
 
 func (s *SQLiteStore) searchFTS5Locked(ctx context.Context, repoID int64, ftsQuery string, limit int, successOnly bool, branch string) ([]Command, error) {
@@ -108,6 +316,39 @@ func (s *SQLiteStore) searchLikeLocked(ctx context.Context, repoID int64, rawQue
 	return scanCommandRows(rows)
 }
 
+func (s *SQLiteStore) searchLikeAnyLocked(ctx context.Context, repoID int64, terms []string, limit int, successOnly bool, branch string) ([]Command, error) {
+	likeClauses := make([]string, 0, len(terms))
+	args := []any{repoID}
+	for _, tok := range terms {
+		likeClauses = append(likeClauses, `LOWER(command) LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+escapeLikePattern(strings.ToLower(tok))+"%")
+	}
+	clauses := []string{"repo_id = ?", "(" + strings.Join(likeClauses, " OR ") + ")"}
+	if successOnly {
+		clauses = append(clauses, "exit_code = 0")
+	}
+	if b := strings.TrimSpace(branch); b != "" {
+		clauses = append(clauses, "branch = ?")
+		args = append(args, b)
+	}
+	args = append(args, limit)
+
+	sqlQuery := fmt.Sprintf(`
+		SELECT id, repo_id, command, cwd, branch, exit_code, timestamp, session_id, duration_ms, source
+		FROM commands
+		WHERE %s
+		ORDER BY timestamp DESC, id DESC
+		LIMIT ?
+	`, strings.Join(clauses, " AND "))
+
+	rows, err := s.db.QueryContext(ctx, sqlQuery, args...)
+	if err != nil {
+		return nil, fmt.Errorf("search commands (ranked): %w", err)
+	}
+	defer rows.Close()
+	return scanCommandRows(rows)
+}
+
 func scanCommandRows(rows *sql.Rows) ([]Command, error) {
 	var out []Command
 	for rows.Next() {
@@ -129,7 +370,14 @@ func scanCommandRows(rows *sql.Rows) ([]Command, error) {
 // token (escaping embedded quotes) so FTS5 operators, hyphens, slashes, and
 // colons never trigger syntax errors.
 func buildSafeFTS5Query(input string) string {
-	fields := strings.Fields(input)
+	return buildSafeFTS5Joined(strings.Fields(input), " AND ")
+}
+
+func buildSafeFTS5OrQuery(tokens []string) string {
+	return buildSafeFTS5Joined(tokens, " OR ")
+}
+
+func buildSafeFTS5Joined(fields []string, op string) string {
 	if len(fields) == 0 {
 		return ""
 	}
@@ -141,7 +389,7 @@ func buildSafeFTS5Query(input string) string {
 		}
 		quoted = append(quoted, `"`+cleaned+`"`)
 	}
-	return strings.Join(quoted, " AND ")
+	return strings.Join(quoted, op)
 }
 
 func escapeLikePattern(s string) string {

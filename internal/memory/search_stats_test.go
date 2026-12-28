@@ -211,3 +211,65 @@ func TestTopStatsSummariesAndClear(t *testing.T) {
 		t.Fatalf("expected 0 search matches after clear, got %+v (err=%v)", matches, err)
 	}
 }
+
+func TestSearchRankedAndNaturalLanguage(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	base := t.TempDir()
+
+	repoA := initTestRepo(t, filepath.Join(base, "repo-a"), "")
+	repoB := initTestRepo(t, filepath.Join(base, "repo-b"), "")
+	now := time.Now().UTC()
+
+	ingest := func(dir, cmd string, ec int, ts time.Time) *IngestResult {
+		t.Helper()
+		res, err := Ingest(ctx, store, IngestInput{
+			Command:   cmd,
+			Cwd:       dir,
+			ExitCode:  ec,
+			Timestamp: ts,
+		})
+		if err != nil {
+			t.Fatalf("Ingest(%q) failed: %v", cmd, err)
+		}
+		return res
+	}
+
+	// Old, single failed test command vs frequent recent successful test command.
+	rA := ingest(repoA, "go test ./old-broken", 1, now.AddDate(0, 0, -30)).Repository
+	ingest(repoA, "go test ./...", 0, now.Add(-10*time.Minute))
+	ingest(repoA, "go test ./...", 0, now.Add(-5*time.Minute))
+	ingest(repoA, "go test ./...", 0, now.Add(-1*time.Minute))
+	ingest(repoA, "alembic upgrade head", 0, now.Add(-2*time.Minute))
+	// RepoB command must never appear in RepoA results.
+	ingest(repoB, "pytest tests/", 0, now)
+
+	ranked, err := store.SearchCommands(ctx, rA.ID, SearchOptions{Query: "go test", Rank: true, Limit: 5})
+	if err != nil {
+		t.Fatalf("SearchCommands(Rank) failed: %v", err)
+	}
+	if len(ranked) < 2 || ranked[0].Command != "go test ./..." {
+		t.Fatalf("expected frequent recent successful command first, got %+v", ranked)
+	}
+
+	nlTests, err := store.SearchCommands(ctx, rA.ID, SearchOptions{Query: "how do i run tests?", NaturalLanguage: true, Limit: 5})
+	if err != nil {
+		t.Fatalf("SearchCommands(NL tests) failed: %v", err)
+	}
+	if len(nlTests) == 0 || nlTests[0].Command != "go test ./..." {
+		t.Fatalf("expected NL test query to rank go test ./... first, got %+v", nlTests)
+	}
+	for _, c := range nlTests {
+		if strings.Contains(c.Command, "pytest") {
+			t.Fatalf("cross-repo leakage in NL search: %q", c.Command)
+		}
+	}
+
+	nlMigrate, err := store.SearchCommands(ctx, rA.ID, SearchOptions{Query: "run database migrations", NaturalLanguage: true, Limit: 5})
+	if err != nil {
+		t.Fatalf("SearchCommands(NL migrate) failed: %v", err)
+	}
+	if len(nlMigrate) == 0 || nlMigrate[0].Command != "alembic upgrade head" {
+		t.Fatalf("expected NL migration query to match alembic upgrade head, got %+v", nlMigrate)
+	}
+}
