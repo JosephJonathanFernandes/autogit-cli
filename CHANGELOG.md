@@ -2,6 +2,12 @@
 
 All notable changes to `autogit-cli` are documented in this file.
 
+## [0.7.0] - 2026-12-28
+- Added `.gitattributes` to enforce consistent cross-platform LF line endings across Go, shell, YAML, Markdown, and JSON files.
+- Added RepoMemory command bookmarks/pins (`command_pins` table via migration v3, `autogit memory pin` / `unpin` / `pins`).
+- Added RepoMemory session timeline (`autogit memory sessions`, `autogit memory recent --session <id>`).
+- Added `--json` structured output mode for `status`, `doctor`, and RepoMemory query commands (`recent`, `search`, `top`, `stats`, `repos`, `show`, `pins`, `sessions`).
+
 ## [0.6.0] - 2026-12-28
 - Added cross-platform GitHub Actions CI (`windows-latest`, `ubuntu-latest`, `macos-latest`) in `.github/workflows/ci.yml` and automated release archive workflow in `.github/workflows/release.yml`.
 - Added `autogit memory import <file.json>` (with deduplication and privacy sanitization) and `autogit memory relocate` (`--candidates`, `--id`, `--to`) CLI subcommands.

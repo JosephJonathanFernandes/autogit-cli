@@ -4,7 +4,7 @@
 
 Works on **Windows 11**, **Linux**, and **macOS** — with zero Node.js, Python, or Bash runtime dependencies.
 
-## Features (v0.6.0)
+## Features (v0.7.0)
 
 - **Smart Init Presets & Interactive Setup**: `autogit init --preset <go|node|python|strict>` or `autogit init --interactive` (`-i`).
 - **Recursive File Watching**: Powered by `fsnotify`, automatically tracks newly created subdirectories, modifications, deletions, and renames.
@@ -89,7 +89,7 @@ autogit stop
 | `autogit stop` | Signal a running watcher to exit cleanly via `.git/autogit/stop` |
 | `autogit pause [--for <dur>] [--reason <text>]` | Temporarily pause automated commits (auto-resumes if `--for` is set) |
 | `autogit resume` | Resume automated commits after a pause |
-| `autogit status` | Show Git version, repo root, branch, remotes, runner/pause state, and counts |
+| `autogit status [--json]` | Show Git version, repo root, branch, remotes, runner/pause state, and counts |
 | `autogit run [--confirm] [--dry-run]` | Manually trigger one cycle (or preview without modifying Git state) |
 | `autogit undo` | Safely undo the latest unpushed local commit (keeps file edits) |
 | `autogit sync` | Fetch remote, report ahead/behind, fast-forward pull if behind, push if ahead |
@@ -98,7 +98,7 @@ autogit stop
 | `autogit stats` | Summarize commits, pushes, push failures, pauses, skipped sensitive files, and errors |
 | `autogit config [set <key> <value>]` | Display configuration/docs or update and validate a setting |
 | `autogit ignore <pattern> [pattern...]` | Append deduplicated pattern(s) to `.autogitignore` |
-| `autogit doctor` | Run preflight `[PASS]` / `[WARN]` / `[FAIL]` health checks |
+| `autogit doctor [--json]` | Run preflight `[PASS]` / `[WARN]` / `[FAIL]` health checks |
 | `autogit repos <add\|remove\|list\|start-all\|stop-all> [path]` | Manage tracked repositories in `~/.autogit/repos.json` (`AUTOGIT_HOME` overrides location) |
 | `autogit dashboard [--refresh seconds]` | Show aligned status table across all registered repositories |
 | `autogit memory <subcommand>` | Optional repo-scoped terminal command memory (see below) |
@@ -159,7 +159,11 @@ autogit memory clear --yes
 | `autogit memory top [-n] [--success] [--branch] [--repo]` | Most frequently run commands with success/fail counts and avg duration |
 | `autogit memory stats [--repo]` | Aggregate counts, unique commands, sessions, and top branches |
 | `autogit memory repos` | List all tracked repositories and command counts |
-| `autogit memory show <id> [--repo]` | Display full details for a command ID (strictly repo-scoped) |
+| `autogit memory show <id> [--repo] [--json]` | Display full details for a command ID (strictly repo-scoped) |
+| `autogit memory pin <id> [--label <text>] [--note <text>] [--repo]` | Bookmark an important command inside the current repo |
+| `autogit memory unpin <id> [--repo]` | Remove a command bookmark |
+| `autogit memory pins [--repo] [--json]` | List bookmarked commands for the current repo |
+| `autogit memory sessions [-n] [--repo] [--json]` | List terminal sessions and command counts for the current repo |
 | `autogit memory clear [--repo] [--yes / -y]` | Delete stored commands for one repository |
 | `autogit memory export [--repo] [--format json\|text] [--limit] [--out] [--preview]` | Export or preview repository history |
 | `autogit memory import <file.json> [--repo <path>]` | Import commands from a JSON export into a repo (deduplicates & redacts) |
