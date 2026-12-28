@@ -555,3 +555,63 @@ func TestCLIMemoryRelocateAndImport(t *testing.T) {
 		t.Fatalf("relocate --id failed (code=%d, err=%s):\n%s", code, errStr, out)
 	}
 }
+
+func TestCLIMemoryPinsSessionsAndJSON(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AUTOGIT_HOME", home)
+	ctx := context.Background()
+	repoDir, _ := setupRepo(t)
+
+	run := func(args ...string) (int, string, string) {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		code := Execute(ctx, args, Options{
+			WorkDir: repoDir,
+			Stdout:  &out,
+			Stderr:  &errBuf,
+		})
+		return code, out.String(), errBuf.String()
+	}
+
+	if code, _, errStr := run("memory", "capture", "--cwd", repoDir, "--command", "go test ./...", "--session-id", "sess-a", "--shell", "pwsh"); code != 0 {
+		t.Fatalf("capture failed: %s", errStr)
+	}
+
+	code, out, errStr := run("memory", "recent", "--session", "sess-a", "--json")
+	if code != 0 {
+		t.Fatalf("recent --json failed: %s", errStr)
+	}
+	var cmds []memory.Command
+	if err := json.Unmarshal([]byte(out), &cmds); err != nil || len(cmds) != 1 {
+		t.Fatalf("invalid recent --json: %s (err=%v)", out, err)
+	}
+	idStr := strconvFormat(cmds[0].ID)
+
+	code, out, errStr = run("memory", "pin", idStr, "--label", "test", "--note", "unit suite")
+	if code != 0 || !strings.Contains(out, "Pinned command") {
+		t.Fatalf("pin failed (code=%d, err=%s): %s", code, errStr, out)
+	}
+
+	code, out, errStr = run("memory", "pins", "--json")
+	if code != 0 {
+		t.Fatalf("pins --json failed: %s", errStr)
+	}
+	var pins []memory.PinnedCommand
+	if err := json.Unmarshal([]byte(out), &pins); err != nil || len(pins) != 1 || pins[0].Label != "test" {
+		t.Fatalf("invalid pins --json: %s (err=%v)", out, err)
+	}
+
+	code, out, errStr = run("memory", "sessions", "--json")
+	if code != 0 {
+		t.Fatalf("sessions --json failed: %s", errStr)
+	}
+	var sessions []memory.SessionSummary
+	if err := json.Unmarshal([]byte(out), &sessions); err != nil || len(sessions) != 1 || sessions[0].SessionID != "sess-a" {
+		t.Fatalf("invalid sessions --json: %s (err=%v)", out, err)
+	}
+
+	code, out, errStr = run("memory", "unpin", idStr)
+	if code != 0 || !strings.Contains(out, "Unpinned command") {
+		t.Fatalf("unpin failed (code=%d, err=%s): %s", code, errStr, out)
+	}
+}

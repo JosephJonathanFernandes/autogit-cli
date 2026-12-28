@@ -27,7 +27,7 @@ import (
 )
 
 // Version is the current AutoGit CLI version.
-const Version = "v0.6.0"
+const Version = "v0.7.0"
 
 // Options configures CLI execution (primarily for testing).
 type Options struct {
@@ -75,7 +75,7 @@ func Execute(ctx context.Context, args []string, opts Options) int {
 	case "resume":
 		err = cmdResume(ctx, opts.WorkDir, stdout)
 	case "status":
-		err = cmdStatus(ctx, opts.WorkDir, stdout)
+		err = cmdStatus(ctx, opts.WorkDir, cmdArgs, stdout)
 	case "run":
 		err = cmdRun(ctx, opts.WorkDir, cmdArgs, stdin, stdout)
 	case "undo":
@@ -93,7 +93,7 @@ func Execute(ctx context.Context, args []string, opts Options) int {
 	case "stats":
 		err = cmdStats(ctx, opts.WorkDir, stdout)
 	case "doctor":
-		err = cmdDoctor(ctx, opts.WorkDir, stdout)
+		err = cmdDoctor(ctx, opts.WorkDir, cmdArgs, stdout)
 	case "repos":
 		err = cmdRepos(ctx, opts.WorkDir, cmdArgs, stdout)
 	case "dashboard":
@@ -131,7 +131,7 @@ Commands:
   stop       Gracefully stop a running AutoGit watcher
   pause      Temporarily pause automated commits (--for <dur>, --reason <text>)
   resume     Resume automated commits after a pause
-  status     Display repository status, branch, remote, and runner state
+  status     Display repository status, branch, remote, and runner state (--json)
   run        Manually execute one cycle (--confirm, --dry-run)
   undo       Safely undo the latest unpushed local commit (keeps file edits)
   sync       Fetch remote, fast-forward if behind, and push if ahead
@@ -140,7 +140,7 @@ Commands:
   stats      Summarize commits, pushes, failures, and skipped files from logs
   config     Display configuration or update a setting (config set <key> <value>)
   ignore     Add pattern(s) to .autogitignore
-  doctor     Run preflight health checks for Git, config, remotes, and runner
+  doctor     Run preflight health checks for Git, config, remotes, and runner (--json)
   repos      Manage tracked repositories (add, remove, list, start-all, stop-all)
   dashboard  Show live status table across all registered repositories (--refresh <s>)
   memory     Query and manage RepoMemory history (recent, search, top, stats, repos, show, clear, export, import, relocate)
@@ -558,7 +558,14 @@ func cmdStop(ctx context.Context, workDir string, stdout io.Writer) error {
 	return fmt.Errorf("AutoGit (pid %d) did not exit within 10s; it may be finishing a Git operation", pid)
 }
 
-func cmdStatus(ctx context.Context, workDir string, stdout io.Writer) error {
+func cmdStatus(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	asJSON := fs.Bool("json", false, "output status as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
 	gitVer, err := git.CheckGitInstalled(ctx)
 	if err != nil {
 		return err
@@ -590,13 +597,52 @@ func cmdStatus(ctx context.Context, workDir string, stdout io.Writer) error {
 	}
 
 	pid, alive := runner.ReadRunningPID(gitDir)
+	ps, paused := runner.ReadPauseState(gitDir)
+	cfgPath := filepath.Join(workDir, config.DefaultFileName)
+	cfg, cfgErr := config.Load(cfgPath)
+
+	if *asJSON {
+		doc := struct {
+			Version    string   `json:"version"`
+			Git        string   `json:"git"`
+			Root       string   `json:"root"`
+			Branch     string   `json:"branch"`
+			Remotes    []string `json:"remotes"`
+			Running    bool     `json:"running"`
+			Paused     bool     `json:"paused"`
+			PID        int      `json:"pid"`
+			Staged     int      `json:"staged"`
+			Unstaged   int      `json:"unstaged"`
+			Untracked  int      `json:"untracked"`
+			Conflicted int      `json:"conflicted"`
+			ConfigOK   bool     `json:"config_ok"`
+			LogFile    string   `json:"log_file"`
+		}{
+			Version:    Version,
+			Git:        gitVer,
+			Root:       repo.Root,
+			Branch:     branch,
+			Remotes:    remotes,
+			Running:    alive,
+			Paused:     paused,
+			PID:        pid,
+			Staged:     len(st.Staged),
+			Unstaged:   len(st.Unstaged),
+			Untracked:  len(st.Untracked),
+			Conflicted: len(st.Conflicted),
+			ConfigOK:   cfgErr == nil,
+			LogFile:    runner.LogFilePath(gitDir),
+		}
+		return writeJSON(stdout, doc)
+	}
+
 	runnerState := "stopped"
 	if alive {
 		runnerState = fmt.Sprintf("running (pid %d)", pid)
 	} else if pid > 0 {
 		runnerState = fmt.Sprintf("stopped (stale pid %d)", pid)
 	}
-	if ps, paused := runner.ReadPauseState(gitDir); paused {
+	if paused {
 		runnerState += " [PAUSED"
 		if ps.Until != nil {
 			runnerState += " until " + ps.Until.Format("15:04:05")
@@ -623,14 +669,13 @@ func cmdStatus(ctx context.Context, workDir string, stdout io.Writer) error {
 		fmt.Fprintln(stdout, "Note:            Automatic commits will pause until merge conflicts are resolved.")
 	}
 
-	cfgPath := filepath.Join(workDir, config.DefaultFileName)
-	if cfg, err := config.Load(cfgPath); err == nil {
+	if cfgErr == nil {
 		fmt.Fprintf(stdout, "Config:          %s (auto_commit=%t, auto_push=%t, confirm=%t, debounce=%ds, max_wait=%ds, remote=%s)\n",
 			config.DefaultFileName, cfg.AutoCommit, cfg.AutoPush, cfg.RequireConfirmation, cfg.DebounceSeconds, cfg.MaxWaitSeconds, cfg.Remote)
-	} else if errors.Is(err, os.ErrNotExist) {
+	} else if errors.Is(cfgErr, os.ErrNotExist) {
 		fmt.Fprintf(stdout, "Config:          not initialized (run 'autogit init')\n")
 	} else {
-		fmt.Fprintf(stdout, "Config:          invalid (%v)\n", err)
+		fmt.Fprintf(stdout, "Config:          invalid (%v)\n", cfgErr)
 	}
 
 	if extra, err := git.LoadAutoGitIgnore(repo.Root); err == nil && len(extra) > 0 {
@@ -837,35 +882,75 @@ func cmdStats(ctx context.Context, workDir string, stdout io.Writer) error {
 	return nil
 }
 
-func cmdDoctor(ctx context.Context, workDir string, stdout io.Writer) error {
+func cmdDoctor(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	asJSON := fs.Bool("json", false, "output doctor results as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	type doctorCheck struct {
+		Name   string `json:"name"`
+		Status string `json:"status"`
+		Detail string `json:"detail"`
+	}
+	var checks []doctorCheck
 	failures := 0
 	warnings := 0
 
-	pass := func(label, detail string) {
-		fmt.Fprintf(stdout, "[PASS] %-22s %s\n", label, detail)
+	emit := func(status, label, detail string) {
+		checks = append(checks, doctorCheck{Name: label, Status: status, Detail: detail})
+		if !*asJSON {
+			fmt.Fprintf(stdout, "[%s] %-22s %s\n", status, label, detail)
+		}
 	}
+	pass := func(label, detail string) { emit("PASS", label, detail) }
 	warn := func(label, detail string) {
 		warnings++
-		fmt.Fprintf(stdout, "[WARN] %-22s %s\n", label, detail)
+		emit("WARN", label, detail)
 	}
 	fail := func(label, detail string) {
 		failures++
-		fmt.Fprintf(stdout, "[FAIL] %-22s %s\n", label, detail)
+		emit("FAIL", label, detail)
+	}
+	finish := func() error {
+		if *asJSON {
+			_ = writeJSON(stdout, struct {
+				Version  string        `json:"version"`
+				Checks   []doctorCheck `json:"checks"`
+				Failures int           `json:"failures"`
+				Warnings int           `json:"warnings"`
+			}{
+				Version:  Version,
+				Checks:   checks,
+				Failures: failures,
+				Warnings: warnings,
+			})
+		} else {
+			fmt.Fprintf(stdout, "\nSummary: %d failure(s), %d warning(s)\n", failures, warnings)
+		}
+		if failures > 0 {
+			return fmt.Errorf("doctor found %d failure(s)", failures)
+		}
+		return nil
 	}
 
-	fmt.Fprintf(stdout, "AutoGit %s Doctor\n\n", Version)
+	if !*asJSON {
+		fmt.Fprintf(stdout, "AutoGit %s Doctor\n\n", Version)
+	}
 
 	gitVer, err := git.CheckGitInstalled(ctx)
 	if err != nil {
 		fail("Git installed", err.Error())
-		return fmt.Errorf("doctor found %d failure(s)", failures)
+		return finish()
 	}
 	pass("Git installed", gitVer)
 
 	repo, err := git.Open(ctx, workDir)
 	if err != nil {
 		fail("Git repository", err.Error())
-		return fmt.Errorf("doctor found %d failure(s)", failures)
+		return finish()
 	}
 	pass("Git repository", repo.Root)
 
@@ -965,11 +1050,7 @@ func cmdDoctor(ctx context.Context, workDir string, stdout io.Writer) error {
 		}
 	}
 
-	fmt.Fprintf(stdout, "\nSummary: %d failure(s), %d warning(s)\n", failures, warnings)
-	if failures > 0 {
-		return fmt.Errorf("doctor found %d failure(s)", failures)
-	}
-	return nil
+	return finish()
 }
 
 func cmdRepos(ctx context.Context, workDir string, args []string, stdout io.Writer) error {

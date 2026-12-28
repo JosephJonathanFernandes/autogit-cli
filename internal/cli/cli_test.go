@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -315,5 +316,42 @@ func TestCLICompletion(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	if code := Execute(ctx, []string{"completion", "fish"}, Options{Stdout: &out, Stderr: &errBuf}); code == 0 {
 		t.Fatal("expected unsupported shell error for fish")
+	}
+}
+
+func TestCLIStatusAndDoctorJSON(t *testing.T) {
+	t.Setenv("AUTOGIT_HOME", t.TempDir())
+	repoDir, _ := setupRepo(t)
+	ctx := context.Background()
+
+	var out, errBuf bytes.Buffer
+	code := Execute(ctx, []string{"status", "--json"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf})
+	if code != 0 {
+		t.Fatalf("status --json failed: code=%d err=%q", code, errBuf.String())
+	}
+	var statusDoc struct {
+		Version string `json:"version"`
+		Branch  string `json:"branch"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &statusDoc); err != nil || statusDoc.Version != Version || statusDoc.Branch != "main" {
+		t.Fatalf("invalid status --json output: %s (err=%v)", out.String(), err)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = Execute(ctx, []string{"doctor", "--json"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf})
+	if code != 0 {
+		t.Fatalf("doctor --json failed: code=%d err=%q", code, errBuf.String())
+	}
+	var docDoc struct {
+		Version  string `json:"version"`
+		Failures int    `json:"failures"`
+		Checks   []struct {
+			Name   string `json:"name"`
+			Status string `json:"status"`
+		} `json:"checks"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &docDoc); err != nil || docDoc.Version != Version || docDoc.Failures != 0 || len(docDoc.Checks) == 0 {
+		t.Fatalf("invalid doctor --json output: %s (err=%v)", out.String(), err)
 	}
 }
