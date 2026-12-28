@@ -26,7 +26,7 @@ import (
 )
 
 // Version is the current AutoGit CLI version.
-const Version = "v0.4.0"
+const Version = "v0.5.0"
 
 // Options configures CLI execution (primarily for testing).
 type Options struct {

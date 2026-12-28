@@ -1,8 +1,8 @@
 # AGENTS.md — autogit-cli
 
-Single-module Go CLI (`module autogit`, `go 1.27.5`, currently `v0.4.0`) that watches Git repositories, stages eligible changes, runs optional pre-commit checks, generates Conventional Commit messages, commits, and pushes automatically.
+Single-module Go CLI (`module autogit`, `go 1.27.5`, currently `v0.5.0`) that watches Git repositories, stages eligible changes, runs optional pre-commit checks, generates Conventional Commit messages, commits, and pushes automatically.
 
-Keep dependencies minimal: Go standard library + `github.com/fsnotify/fsnotify v1.10.1` (`golang.org/x/sys v0.13.0` indirect). Do not add Node.js, Python, Bash, or external CLI runtime requirements.
+Keep dependencies minimal: Go standard library + `github.com/fsnotify/fsnotify v1.10.1` + `modernc.org/sqlite v1.64.0` (pure-Go SQLite for optional RepoMemory). Do not add Node.js, Python, Bash, or external CLI runtime requirements.
 
 ## Exact Commands
 
@@ -29,7 +29,7 @@ On Windows shells where `go` is not yet in `PATH`, prepend `C:\Program Files\Go\
 ## Repository Map
 
 - `cmd/autogit/main.go` — thin entry point delegating to `internal/cli.Execute`.
-- `internal/cli/` — subcommands (`init`, `start`, `stop`, `pause`, `resume`, `status`, `run`, `undo`, `sync`, `history`, `logs`, `stats`, `config`, `ignore`, `doctor`, `repos`, `dashboard`, `version`, `help`) and detached daemon helpers (`daemon_windows.go`, `daemon_unix.go`).
+- `internal/cli/` — subcommands (`init`, `start`, `stop`, `pause`, `resume`, `status`, `run`, `undo`, `sync`, `history`, `logs`, `stats`, `config`, `ignore`, `doctor`, `repos`, `dashboard`, `memory`, `version`, `help`) and detached daemon helpers (`daemon_windows.go`, `daemon_unix.go`).
 - `internal/config/` — `.autogit.json` schema, defaults, validation (`config.go`), `config set` updater (`set.go`), and `init --preset` templates (`presets.go`).
 - `internal/git/` — `os/exec` Git wrapper (`repository.go`), `.autogitignore` loader/appender (`ignore.go`), safe preview/staging (`staging.go`), diff summary/commit/undo (`commit.go`), push classification/retry/sync/history (`push.go`).
 - `internal/message/` — `Generator` interface, deterministic Conventional Commits + templates (`generator.go`), and opt-in metadata-only AI generator with fallback (`ai.go`).
@@ -37,6 +37,8 @@ On Windows shells where `go` is not yet in `PATH`, prepend `C:\Program Files\Go\
 - `internal/logger/` — timestamped logger writing to `.git/autogit/autogit.log` with 5 MB rotation (`.1`) and `ComputeStats`.
 - `internal/notify/` — event-filtered webhook and native desktop notifiers (`desktop_windows.go`, `desktop_unix.go`).
 - `internal/registry/` — persistent multi-repo registry (`~/.autogit/repos.json`, overridable via `AUTOGIT_HOME`).
+- `internal/memory/` — optional, isolated RepoMemory SQLite store (`~/.autogit/memory.db`), migrations, FTS5/LIKE/ranked/NL search, workflow discovery, privacy redaction/exclusion, retention, pause state, and DB recovery.
+- `internal/shell/` — embedded PowerShell (5.1/7+), Bash, and Zsh capture hooks with idempotent managed-block profile install/uninstall/status.
 - `internal/runner/` — cycle orchestration, PID lock, pause state, stop sentinel, process liveness (`process_windows.go`, `process_unix.go`), and pre-commit checks (`checks.go`).
 - `tests/integration_test.go` — end-to-end watch→commit→push→stop and safety-invariant tests.
 - `.autogit.example.json` — canonical sample config mirroring `config.Default()`.

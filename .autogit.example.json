@@ -55,5 +55,27 @@
     "model": "llama3.2",
     "api_key_env": "",
     "timeout_seconds": 15
+  },
+  "memory": {
+    "enabled": false,
+    "capture": {
+      "powershell": false,
+      "bash": false,
+      "zsh": false
+    },
+    "storage": {
+      "type": "sqlite",
+      "path": ""
+    },
+    "privacy": {
+      "redact_secrets": true,
+      "exclude_sensitive": false,
+      "max_command_length": 4096,
+      "exclude_patterns": []
+    },
+    "retention": {
+      "enabled": false,
+      "max_age_days": 0
+    }
   }
 }

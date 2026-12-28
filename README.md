@@ -4,7 +4,7 @@
 
 Works on **Windows 11**, **Linux**, and **macOS** — with zero Node.js, Python, or Bash runtime dependencies.
 
-## Features (v0.4.0)
+## Features (v0.5.0)
 
 - **Smart Init Presets & Interactive Setup**: `autogit init --preset <go|node|python|strict>` or `autogit init --interactive` (`-i`).
 - **Recursive File Watching**: Powered by `fsnotify`, automatically tracks newly created subdirectories, modifications, deletions, and renames.
@@ -101,7 +101,81 @@ autogit stop
 | `autogit doctor` | Run preflight `[PASS]` / `[WARN]` / `[FAIL]` health checks |
 | `autogit repos <add\|remove\|list\|start-all\|stop-all> [path]` | Manage tracked repositories in `~/.autogit/repos.json` (`AUTOGIT_HOME` overrides location) |
 | `autogit dashboard [--refresh seconds]` | Show aligned status table across all registered repositories |
+| `autogit memory <subcommand>` | Optional repo-scoped terminal command memory (see below) |
 | `autogit version` | Display the AutoGit version |
+
+## RepoMemory (Optional)
+
+**RepoMemory** is an optional, local-only SQLite command memory subsystem stored outside your repositories at `~/.autogit/memory.db` (`AUTOGIT_HOME` overrides location). It is completely independent of AutoGit's watch/commit/push runner and **disabled by default** in `.autogit.json`.
+
+### Setup (PowerShell)
+
+```powershell
+# Install the PowerShell capture hook (idempotent; preserves existing profile content)
+autogit memory install-shell
+autogit memory shell-status
+
+# Remove safely at any time
+autogit memory uninstall-shell
+```
+
+To also prepare Bash or Zsh hooks (preview / profile-tested; not yet live-tested on Windows):
+
+```bash
+autogit memory install-shell --shell bash
+autogit memory install-shell --shell zsh
+```
+
+### Usage Examples
+
+```powershell
+autogit memory recent -n 20
+autogit memory recent --success --branch main
+autogit memory search docker --repo autogit
+autogit memory search "how do i run tests" --nl
+autogit memory search "go test" --rank
+autogit memory top -n 10
+autogit memory stats
+autogit memory repos
+autogit memory show 42
+autogit memory workflows discover
+autogit memory workflows create release --ids 10,11 --desc "test and build"
+autogit memory export --preview
+autogit memory export --format json --out history.json
+autogit memory pause --for 30m --reason "entering credentials"
+autogit memory resume
+autogit memory prune --days 30
+autogit memory check --rebuild-fts
+autogit memory clear --yes
+```
+
+### RepoMemory Commands
+
+| Command | Description |
+| :--- | :--- |
+| `autogit memory recent [-n] [--success] [--branch] [--repo]` | Show recent commands for the current Git repo |
+| `autogit memory search <query> [-n] [--success] [--branch] [--repo] [--rank] [--nl]` | FTS5 + `LIKE` fallback search with optional relevance ranking and local NL expansion |
+| `autogit memory top [-n] [--success] [--branch] [--repo]` | Most frequently run commands with success/fail counts and avg duration |
+| `autogit memory stats [--repo]` | Aggregate counts, unique commands, sessions, and top branches |
+| `autogit memory repos` | List all tracked repositories and command counts |
+| `autogit memory show <id> [--repo]` | Display full details for a command ID (strictly repo-scoped) |
+| `autogit memory clear [--repo] [--yes / -y]` | Delete stored commands for one repository |
+| `autogit memory export [--repo] [--format json\|text] [--limit] [--out] [--preview]` | Export or preview repository history |
+| `autogit memory workflows <discover\|list\|show\|create\|rename\|delete>` | Discover recurring sequences and manage named workflows (never auto-executed) |
+| `autogit memory pause [--for <dur>] [--reason <text>]` / `resume` | Pause or resume capture via `~/.autogit/memory.paused.json` |
+| `autogit memory prune [--days <n>] [--repo] [--all]` | Delete commands older than N days |
+| `autogit memory check [--rebuild-fts]` | Run `PRAGMA quick_check`, inspect schema/FTS5/pause state, optionally rebuild FTS5 |
+| `autogit memory install-shell\|uninstall-shell\|shell-status [--shell powershell\|bash\|zsh]` | Manage idempotent shell capture hooks |
+
+### Privacy, Security & Limitations
+
+- **Local-only:** No cloud sync, telemetry, external API calls, terminal output capture, stdin capture, or automatic command execution.
+- **Secret handling:** `memory.privacy.redact_secrets` (`true` by default) redacts detected secrets to `[REDACTED]`; set `memory.privacy.exclude_sensitive: true` to drop sensitive commands completely. Regex redaction is defense-in-depth, not a complete security guarantee — use `exclude_patterns` or `autogit memory pause` during sensitive sessions.
+- **Repository isolation:** Keyed by canonical `git rev-parse --show-toplevel` path (separate worktrees stay isolated; shared remote clones are never auto-merged; running outside a Git repo without `--repo` never falls back to global history).
+- **Shell limitations:** Windows PowerShell 5.1 hook behavior (exit status, `$LASTEXITCODE` preservation, deduplication, failure isolation) is verified via automated integration tests. PowerShell 7 (`pwsh`), Bash, and Zsh hook templates are prepared and profile-install tested, pending live interactive verification on their respective shells.
+- **Troubleshooting:**
+  - Hook not capturing: run `autogit memory shell-status` (check `Hook installed`, `Script path`, and `Capture paused`), verify you are inside a Git repo, and confirm `AUTOGIT_MEMORY_DISABLED` is not `1`.
+  - Database errors: run `autogit memory check --rebuild-fts` to verify SQLite integrity.
 
 ## Running Tests
 

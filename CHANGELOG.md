@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to `autogit-cli` are documented in this file.
+
+## [0.5.0] - 2026-12-28
+
+Adds optional, isolated **RepoMemory** (`M1`–`M6`) — local-only SQLite command history, shell capture hooks, repo-scoped search/analytics, deterministic workflow discovery, privacy/retention/recovery controls, and coexistence with AutoGit Core.
+
+### M6 — Advanced Retrieval, Shell Prep & Documentation
+- Added deterministic relevance ranking (`--rank`) and local stop-word/synonym natural-language expansion (`--nl`) to `autogit memory search`.
+- Added prepared Bash (`PROMPT_COMMAND`) and Zsh (`precmd`) hook templates with `--shell powershell|bash|zsh` support on `install-shell`, `uninstall-shell`, and `shell-status`.
+- Added `TestWatcherAndRepoMemoryCoexistence` verifying simultaneous AutoGit watch/commit/push and RepoMemory ingestion without leaking DB files into the repository.
+- Updated `README.md`, `.autogit.example.json`, `AGENTS.md`, and added `CHANGELOG.md`.
+
+### M5 — Security, Privacy, Retention, Pause/Resume & Recovery
+- Added `internal/memory/privacy.go` with custom exclusions (`re:`, glob, substring), secret redaction (`[REDACTED]`), and full sensitive-command exclusion (`memory.privacy.exclude_sensitive`).
+- Added age-based pruning (`internal/memory/retention.go`, `autogit memory prune`), independent capture pause/resume (`internal/memory/pause.go`, `autogit memory pause` / `resume`), and SQLite integrity/FTS5 rebuild/corrupt DB backup recovery (`internal/memory/recovery.go`, `autogit memory check`).
+
+### M4 — Deterministic Workflow Discovery & Named Workflows
+- Added `internal/memory/workflow.go` detecting recurring command sequences strictly per repository with session, temporal-gap, exit-code, subsumption, and keyword category logic.
+- Added `autogit memory workflows` (`discover`, `list`, `show`, `create`, `rename`, `delete`; strictly informational, never auto-executed).
+
+### M3 — CLI Query & Management Commands
+- Added repo-scoped `search` (FTS5 with safe quoting + `LIKE` fallback), `top`, `stats`, `repos`, and `clear` APIs in `internal/memory/`.
+- Added `autogit memory recent`, `search`, `top`, `stats`, `repos`, `show`, `clear`, and `export` (with `--preview`, JSON, text, and `--out`).
+- Fixed `RepositoryStats()` session counting to query `COUNT(DISTINCT session_id)` from `commands` so switching repos inside one terminal session stays accurate.
+
+### M2 — PowerShell Capture & Shell Integration
+- Added `internal/shell/` with embedded Windows PowerShell 5.1 / 7+ prompt hook preserving `$?` and `$LASTEXITCODE`, base64 UTF-8 transfer, fast `.git` check, self-capture skip, and bounded `3000ms` timeout.
+- Added `autogit memory install-shell`, `uninstall-shell`, `shell-status`, and internal `capture` subcommands.
+
+### M1 — Storage Foundation
+- Added pure-Go SQLite driver (`modernc.org/sqlite v1.64.0`) and disabled-by-default `MemoryConfig` in `internal/config/`.
+- Added `internal/memory/` with versioned migrations, optional probed FTS5 virtual table + triggers, canonical Windows/Unix repo identity, worktree isolation, non-merging relocation candidate detection, and transactional ingestion.
+
+## [0.4.0]
+- Added smart init presets (`go`, `node`, `python`, `strict`), oversized file guard (`max_file_size_mb`), timed pause/resume, safe unpushed `undo`, `ff-only` `sync` / `pull_before_push`, and `history`.
+
+## [0.1.0] – [0.3.0]
+- Core Git operations, debounced recursive `fsnotify` watcher, Conventional Commits + opt-in metadata-only AI generator, pre-commit checks, rotating logger/stats, notifications, daemon mode, `doctor`, multi-repo registry, and `dashboard`.
