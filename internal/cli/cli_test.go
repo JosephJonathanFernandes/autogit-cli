@@ -294,3 +294,26 @@ func TestCLIV04PresetInteractivePauseUndoSyncHistory(t *testing.T) {
 		t.Fatalf("sync failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 }
+
+func TestCLICompletion(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		shell string
+		want  string
+	}{
+		{"powershell", "Register-ArgumentCompleter"},
+		{"bash", "_autogit_completions"},
+		{"zsh", "#compdef autogit"},
+	} {
+		var out, errBuf bytes.Buffer
+		code := Execute(ctx, []string{"completion", tc.shell}, Options{Stdout: &out, Stderr: &errBuf})
+		if code != 0 || !strings.Contains(out.String(), tc.want) || !strings.Contains(out.String(), "relocate") {
+			t.Fatalf("completion %s failed: code=%d err=%q out=%q", tc.shell, code, errBuf.String(), out.String())
+		}
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := Execute(ctx, []string{"completion", "fish"}, Options{Stdout: &out, Stderr: &errBuf}); code == 0 {
+		t.Fatal("expected unsupported shell error for fish")
+	}
+}

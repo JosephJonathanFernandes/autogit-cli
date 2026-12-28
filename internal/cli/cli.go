@@ -21,12 +21,13 @@ import (
 	"autogit/internal/config"
 	"autogit/internal/git"
 	"autogit/internal/logger"
+	"autogit/internal/memory"
 	"autogit/internal/registry"
 	"autogit/internal/runner"
 )
 
 // Version is the current AutoGit CLI version.
-const Version = "v0.5.0"
+const Version = "v0.6.0"
 
 // Options configures CLI execution (primarily for testing).
 type Options struct {
@@ -99,6 +100,8 @@ func Execute(ctx context.Context, args []string, opts Options) int {
 		err = cmdDashboard(ctx, cmdArgs, stdout)
 	case "memory":
 		err = cmdMemory(ctx, opts.WorkDir, cmdArgs, stdin, stdout)
+	case "completion":
+		err = cmdCompletion(cmdArgs, stdout)
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "autogit %s\n", Version)
 	case "help", "--help", "-h":
@@ -140,7 +143,8 @@ Commands:
   doctor     Run preflight health checks for Git, config, remotes, and runner
   repos      Manage tracked repositories (add, remove, list, start-all, stop-all)
   dashboard  Show live status table across all registered repositories (--refresh <s>)
-  memory     Query and manage RepoMemory history (recent, search, top, stats, repos, show, clear, export)
+  memory     Query and manage RepoMemory history (recent, search, top, stats, repos, show, clear, export, import, relocate)
+  completion Generate shell tab-completion script (powershell, bash, zsh)
   version    Display AutoGit version
   help       Show this help message
 `, Version)
@@ -932,6 +936,32 @@ func cmdDoctor(ctx context.Context, workDir string, stdout io.Writer) error {
 			warn("Runner lock", fmt.Sprintf("stale PID file (%d); run 'autogit stop' to clean up", pid))
 		} else {
 			pass("Runner lock", "stopped")
+		}
+	}
+
+	if dbPath, mErr := memory.ResolveDBPath(cfg.Memory.Storage.Path); mErr != nil {
+		warn("RepoMemory", mErr.Error())
+	} else if _, statErr := os.Stat(dbPath); os.IsNotExist(statErr) {
+		pass("RepoMemory", "not initialized (optional)")
+	} else if statErr != nil {
+		warn("RepoMemory", statErr.Error())
+	} else if store, openErr := memory.Open(dbPath); openErr != nil {
+		warn("RepoMemory", fmt.Sprintf("failed to open DB: %v", openErr))
+	} else {
+		ok, detail, chkErr := store.CheckIntegrity(ctx)
+		fts := store.FTS5Enabled()
+		_ = store.Close()
+		paused := false
+		if pausePath, pErr := memory.DefaultPauseFilePath(); pErr == nil {
+			_, paused = memory.ReadPauseState(pausePath)
+		}
+		switch {
+		case chkErr != nil:
+			warn("RepoMemory", fmt.Sprintf("integrity check error: %v", chkErr))
+		case !ok:
+			warn("RepoMemory", fmt.Sprintf("integrity check failed: %s", detail))
+		default:
+			pass("RepoMemory", fmt.Sprintf("healthy (fts5=%v, paused=%v)", fts, paused))
 		}
 	}
 
