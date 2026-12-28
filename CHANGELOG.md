@@ -2,6 +2,12 @@
 
 All notable changes to `autogit-cli` are documented in this file.
 
+## [0.6.0] - 2026-12-28
+- Added cross-platform GitHub Actions CI (`windows-latest`, `ubuntu-latest`, `macos-latest`) in `.github/workflows/ci.yml` and automated release archive workflow in `.github/workflows/release.yml`.
+- Added `autogit memory import <file.json>` (with deduplication and privacy sanitization) and `autogit memory relocate` (`--candidates`, `--id`, `--to`) CLI subcommands.
+- Added `autogit completion <powershell|bash|zsh>` tab-completion script generator.
+- Added read-only RepoMemory health check (DB integrity, FTS5, pause state) to `autogit doctor` (never initializes `memory.db`).
+
 ## [0.5.0] - 2026-12-28
 
 Adds optional, isolated **RepoMemory** (`M1`–`M6`) — local-only SQLite command history, shell capture hooks, repo-scoped search/analytics, deterministic workflow discovery, privacy/retention/recovery controls, and coexistence with AutoGit Core.

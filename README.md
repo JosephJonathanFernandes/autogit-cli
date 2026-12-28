@@ -4,7 +4,7 @@
 
 Works on **Windows 11**, **Linux**, and **macOS** — with zero Node.js, Python, or Bash runtime dependencies.
 
-## Features (v0.5.0)
+## Features (v0.6.0)
 
 - **Smart Init Presets & Interactive Setup**: `autogit init --preset <go|node|python|strict>` or `autogit init --interactive` (`-i`).
 - **Recursive File Watching**: Powered by `fsnotify`, automatically tracks newly created subdirectories, modifications, deletions, and renames.
@@ -102,6 +102,7 @@ autogit stop
 | `autogit repos <add\|remove\|list\|start-all\|stop-all> [path]` | Manage tracked repositories in `~/.autogit/repos.json` (`AUTOGIT_HOME` overrides location) |
 | `autogit dashboard [--refresh seconds]` | Show aligned status table across all registered repositories |
 | `autogit memory <subcommand>` | Optional repo-scoped terminal command memory (see below) |
+| `autogit completion <powershell\|bash\|zsh>` | Generate shell tab-completion script |
 | `autogit version` | Display the AutoGit version |
 
 ## RepoMemory (Optional)
@@ -161,6 +162,8 @@ autogit memory clear --yes
 | `autogit memory show <id> [--repo]` | Display full details for a command ID (strictly repo-scoped) |
 | `autogit memory clear [--repo] [--yes / -y]` | Delete stored commands for one repository |
 | `autogit memory export [--repo] [--format json\|text] [--limit] [--out] [--preview]` | Export or preview repository history |
+| `autogit memory import <file.json> [--repo <path>]` | Import commands from a JSON export into a repo (deduplicates & redacts) |
+| `autogit memory relocate [--candidates] [--id <id>] [--to <path>]` | Inspect relocation candidates or explicitly relocate a tracked repo record |
 | `autogit memory workflows <discover\|list\|show\|create\|rename\|delete>` | Discover recurring sequences and manage named workflows (never auto-executed) |
 | `autogit memory pause [--for <dur>] [--reason <text>]` / `resume` | Pause or resume capture via `~/.autogit/memory.paused.json` |
 | `autogit memory prune [--days <n>] [--repo] [--all]` | Delete commands older than N days |
@@ -176,6 +179,21 @@ autogit memory clear --yes
 - **Troubleshooting:**
   - Hook not capturing: run `autogit memory shell-status` (check `Hook installed`, `Script path`, and `Capture paused`), verify you are inside a Git repo, and confirm `AUTOGIT_MEMORY_DISABLED` is not `1`.
   - Database errors: run `autogit memory check --rebuild-fts` to verify SQLite integrity.
+
+### Shell Tab Completion
+
+```powershell
+# PowerShell (add to $PROFILE for persistence)
+autogit completion powershell | Out-String | Invoke-Expression
+```
+
+```bash
+# Bash
+eval "$(autogit completion bash)"
+
+# Zsh
+eval "$(autogit completion zsh)"
+```
 
 ## Running Tests
 
