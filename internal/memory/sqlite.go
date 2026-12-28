@@ -526,6 +526,10 @@ func (s *SQLiteStore) RecentCommands(ctx context.Context, repoID int64, opts Lis
 		clauses = append(clauses, "branch = ?")
 		args = append(args, branch)
 	}
+	if sess := strings.TrimSpace(opts.SessionID); sess != "" {
+		clauses = append(clauses, "session_id = ?")
+		args = append(args, sess)
+	}
 	args = append(args, limit)
 
 	query := fmt.Sprintf(`

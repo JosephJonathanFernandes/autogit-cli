@@ -93,6 +93,7 @@ type ListOptions struct {
 	Limit       int
 	SuccessOnly bool
 	Branch      string
+	SessionID   string
 }
 
 // RelocationCandidate reports an existing repository record that shares a

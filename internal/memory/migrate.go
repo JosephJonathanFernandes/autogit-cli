@@ -24,6 +24,19 @@ var migrations = []migration{
 		name:    "002_optional_fts5",
 		apply:   applyOptionalFTS5,
 	},
+	{
+		version: 3,
+		name:    "003_command_pins",
+		apply:   applyCommandPinsSchema,
+	},
+}
+
+// LatestSchemaVersion returns the highest migration version compiled into this binary.
+func LatestSchemaVersion() int {
+	if len(migrations) == 0 {
+		return 0
+	}
+	return migrations[len(migrations)-1].version
 }
 
 func runMigrations(ctx context.Context, db *sql.DB) error {
@@ -181,6 +194,29 @@ func applyOptionalFTS5(ctx context.Context, tx *sql.Tx) error {
 		END`,
 	}
 
+	for _, stmt := range stmts {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func applyCommandPinsSchema(ctx context.Context, tx *sql.Tx) error {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS command_pins (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			repo_id    INTEGER NOT NULL,
+			command_id INTEGER NOT NULL,
+			label      TEXT NOT NULL DEFAULT '',
+			note       TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			UNIQUE (repo_id, command_id),
+			FOREIGN KEY (repo_id) REFERENCES repositories(id) ON DELETE CASCADE,
+			FOREIGN KEY (command_id) REFERENCES commands(id) ON DELETE CASCADE
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_command_pins_repo ON command_pins(repo_id, created_at DESC)`,
+	}
 	for _, stmt := range stmts {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return err

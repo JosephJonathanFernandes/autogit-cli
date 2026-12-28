@@ -106,9 +106,9 @@ func TestMigrationsIdempotentAndFTS5Verified(t *testing.T) {
 		_ = s1.Close()
 		t.Fatalf("SchemaVersion failed: %v", err)
 	}
-	if v1 != 2 {
+	if v1 != LatestSchemaVersion() {
 		_ = s1.Close()
-		t.Fatalf("expected schema version 2, got %d", v1)
+		t.Fatalf("expected schema version %d, got %d", LatestSchemaVersion(), v1)
 	}
 	ftsFirst := s1.FTS5Enabled()
 	t.Logf("SQLite FTS5 enabled: %v", ftsFirst)
