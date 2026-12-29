@@ -27,7 +27,7 @@ import (
 )
 
 // Version is the current AutoGit CLI version.
-const Version = "v0.7.0"
+const Version = "v0.8.0"
 
 // Options configures CLI execution (primarily for testing).
 type Options struct {
@@ -91,7 +91,7 @@ func Execute(ctx context.Context, args []string, opts Options) int {
 	case "ignore":
 		err = cmdIgnore(ctx, opts.WorkDir, cmdArgs, stdout)
 	case "stats":
-		err = cmdStats(ctx, opts.WorkDir, stdout)
+		err = cmdStats(ctx, opts.WorkDir, cmdArgs, stdout)
 	case "doctor":
 		err = cmdDoctor(ctx, opts.WorkDir, cmdArgs, stdout)
 	case "repos":
@@ -135,14 +135,14 @@ Commands:
   run        Manually execute one cycle (--confirm, --dry-run)
   undo       Safely undo the latest unpushed local commit (keeps file edits)
   sync       Fetch remote, fast-forward if behind, and push if ahead
-  history    Show recent commits with [pushed] / [local] status (-n <count>)
+  history    Show recent commits with [pushed] / [local] status (-n <count>, --json)
   logs       Display recent AutoGit activity logs (-n <lines>)
-  stats      Summarize commits, pushes, failures, and skipped files from logs
-  config     Display configuration or update a setting (config set <key> <value>)
+  stats      Summarize commits, pushes, failures, and skipped files from logs (--json)
+  config     Display configuration (--json) or update a setting (config set <key> <value>)
   ignore     Add pattern(s) to .autogitignore
   doctor     Run preflight health checks for Git, config, remotes, and runner (--json)
   repos      Manage tracked repositories (add, remove, list, start-all, stop-all)
-  dashboard  Show live status table across all registered repositories (--refresh <s>)
+  dashboard  Show live status table across all registered repositories (--refresh <s>, --json)
   memory     Query and manage RepoMemory history (recent, search, top, stats, repos, show, clear, export, import, relocate)
   completion Generate shell tab-completion script (powershell, bash, zsh)
   version    Display AutoGit version
@@ -378,6 +378,7 @@ func cmdHistory(ctx context.Context, workDir string, args []string, stdout io.Wr
 	fs := flag.NewFlagSet("history", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	limit := fs.Int("n", 15, "number of recent commits to display")
+	asJSON := fs.Bool("json", false, "output history as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -401,6 +402,12 @@ func cmdHistory(ctx context.Context, workDir string, args []string, stdout io.Wr
 	entries, err := repo.RecentHistory(ctx, remote, branch, *limit)
 	if err != nil {
 		return err
+	}
+	if *asJSON {
+		if entries == nil {
+			entries = []git.HistoryEntry{}
+		}
+		return writeJSON(stdout, entries)
 	}
 	if len(entries) == 0 {
 		fmt.Fprintln(stdout, "No commits yet.")
@@ -789,9 +796,12 @@ func cmdLogs(ctx context.Context, workDir string, args []string, stdout io.Write
 
 func cmdConfig(workDir string, args []string, stdout io.Writer) error {
 	cfgPath := filepath.Join(workDir, config.DefaultFileName)
-	if len(args) > 0 {
+	asJSON := false
+	if len(args) == 1 && args[0] == "--json" {
+		asJSON = true
+	} else if len(args) > 0 {
 		if args[0] != "set" || len(args) != 3 {
-			return errors.New("usage: autogit config [set <key> <value>]")
+			return errors.New("usage: autogit config [--json] | autogit config set <key> <value>")
 		}
 		cfg, err := config.Load(cfgPath)
 		if err != nil {
@@ -814,13 +824,19 @@ func cmdConfig(workDir string, args []string, stdout io.Writer) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(stdout, "%s not found in %s. Showing default settings:\n\n", config.DefaultFileName, workDir)
 			cfg = config.Default()
+			if !asJSON {
+				fmt.Fprintf(stdout, "%s not found in %s. Showing default settings:\n\n", config.DefaultFileName, workDir)
+			}
 		} else {
 			return err
 		}
-	} else {
+	} else if !asJSON {
 		fmt.Fprintf(stdout, "Configuration loaded from %s:\n\n", cfgPath)
+	}
+
+	if asJSON {
+		return writeJSON(stdout, cfg)
 	}
 
 	data, err := json.MarshalIndent(cfg, "", "  ")
@@ -854,7 +870,14 @@ func cmdIgnore(ctx context.Context, workDir string, args []string, stdout io.Wri
 	return nil
 }
 
-func cmdStats(ctx context.Context, workDir string, stdout io.Writer) error {
+func cmdStats(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("stats", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	asJSON := fs.Bool("json", false, "output stats as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
 	repo, err := git.Open(ctx, workDir)
 	if err != nil {
 		return err
@@ -866,6 +889,9 @@ func cmdStats(ctx context.Context, workDir string, stdout io.Writer) error {
 	stats, err := logger.ComputeStats(runner.LogFilePath(gitDir))
 	if err != nil {
 		return err
+	}
+	if *asJSON {
+		return writeJSON(stdout, stats)
 	}
 	fmt.Fprintf(stdout, "AutoGit %s Activity Stats (%s)\n\n", Version, repo.Root)
 	fmt.Fprintf(stdout, "  Commits created:   %d\n", stats.Commits)
@@ -1163,11 +1189,15 @@ func cmdDashboard(ctx context.Context, args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("dashboard", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	refresh := fs.Int("refresh", 0, "refresh interval in seconds (0 prints once)")
+	asJSON := fs.Bool("json", false, "output dashboard statuses as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *refresh < 0 {
 		return fmt.Errorf("refresh must be >= 0, got %d", *refresh)
+	}
+	if *asJSON && *refresh > 0 {
+		return errors.New("--json cannot be combined with --refresh")
 	}
 
 	storePath, err := registry.DefaultStorePath()
@@ -1177,6 +1207,14 @@ func cmdDashboard(ctx context.Context, args []string, stdout io.Writer) error {
 	reg, err := registry.Load(storePath)
 	if err != nil {
 		return err
+	}
+
+	if *asJSON {
+		statuses := registry.InspectAll(ctx, reg.List())
+		if statuses == nil {
+			statuses = []registry.RepoStatus{}
+		}
+		return writeJSON(stdout, statuses)
 	}
 
 	render := func() {

@@ -614,4 +614,32 @@ func TestCLIMemoryPinsSessionsAndJSON(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Unpinned command") {
 		t.Fatalf("unpin failed (code=%d, err=%s): %s", code, errStr, out)
 	}
+
+	code, out, errStr = run("memory", "insights", "--json")
+	if code != 0 {
+		t.Fatalf("insights --json failed: %s", errStr)
+	}
+	var ins memory.RepoInsights
+	if err := json.Unmarshal([]byte(out), &ins); err != nil || ins.Repository.DisplayName == "" {
+		t.Fatalf("invalid insights --json: %s (err=%v)", out, err)
+	}
+
+	code, out, errStr = run("memory", "compact", "--json")
+	if code != 0 {
+		t.Fatalf("compact --json failed: %s", errStr)
+	}
+	var comp memory.CompactResult
+	if err := json.Unmarshal([]byte(out), &comp); err != nil || comp.AfterBytes <= 0 {
+		t.Fatalf("invalid compact --json: %s (err=%v)", out, err)
+	}
+
+	// Corrupt the DB and verify `memory check --repair` backs it up and re-initializes cleanly.
+	dbPath := filepath.Join(home, memory.DefaultDBFileName)
+	if err := os.WriteFile(dbPath, []byte("corrupt bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errStr = run("memory", "check", "--repair")
+	if code != 0 || !strings.Contains(out, "Backed up corrupt DB to:") || !strings.Contains(out, "Integrity check: ok (ok=true)") {
+		t.Fatalf("check --repair failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
 }

@@ -354,4 +354,45 @@ func TestCLIStatusAndDoctorJSON(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &docDoc); err != nil || docDoc.Version != Version || docDoc.Failures != 0 || len(docDoc.Checks) == 0 {
 		t.Fatalf("invalid doctor --json output: %s (err=%v)", out.String(), err)
 	}
+
+	// history --json, stats --json, config --json, dashboard --json
+	out.Reset()
+	errBuf.Reset()
+	if code := Execute(ctx, []string{"history", "--json"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf}); code != 0 {
+		t.Fatalf("history --json failed: code=%d err=%q", code, errBuf.String())
+	}
+	var histEntries []any
+	if err := json.Unmarshal(out.Bytes(), &histEntries); err != nil {
+		t.Fatalf("invalid history --json: %s (%v)", out.String(), err)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := Execute(ctx, []string{"stats", "--json"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf}); code != 0 {
+		t.Fatalf("stats --json failed: code=%d err=%q", code, errBuf.String())
+	}
+	var statsDoc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &statsDoc); err != nil {
+		t.Fatalf("invalid stats --json: %s (%v)", out.String(), err)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := Execute(ctx, []string{"config", "--json"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf}); code != 0 {
+		t.Fatalf("config --json failed: code=%d err=%q", code, errBuf.String())
+	}
+	var cfgDoc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &cfgDoc); err != nil {
+		t.Fatalf("invalid config --json: %s (%v)", out.String(), err)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := Execute(ctx, []string{"dashboard", "--json"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf}); code != 0 {
+		t.Fatalf("dashboard --json failed: code=%d err=%q", code, errBuf.String())
+	}
+	var dashDoc []any
+	if err := json.Unmarshal(out.Bytes(), &dashDoc); err != nil {
+		t.Fatalf("invalid dashboard --json: %s (%v)", out.String(), err)
+	}
 }

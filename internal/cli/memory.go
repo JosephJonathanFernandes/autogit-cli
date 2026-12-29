@@ -51,6 +51,10 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Read
 		return cmdMemoryPins(ctx, workDir, subArgs, stdout)
 	case "sessions":
 		return cmdMemorySessions(ctx, workDir, subArgs, stdout)
+	case "insights":
+		return cmdMemoryInsights(ctx, workDir, subArgs, stdout)
+	case "compact":
+		return cmdMemoryCompact(ctx, workDir, subArgs, stdout)
 	case "clear":
 		return cmdMemoryClear(ctx, workDir, subArgs, stdin, stdout)
 	case "export":
@@ -81,7 +85,7 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Read
 		printMemoryUsage(stdout)
 		return nil
 	default:
-		return fmt.Errorf("unknown memory subcommand %q (expected recent, search, top, stats, repos, show, pin, unpin, pins, sessions, clear, export, import, relocate, workflows, pause, resume, prune, check, install-shell, uninstall-shell, shell-status, capture)", sub)
+		return fmt.Errorf("unknown memory subcommand %q (expected recent, search, top, stats, repos, show, pin, unpin, pins, sessions, insights, compact, clear, export, import, relocate, workflows, pause, resume, prune, check, install-shell, uninstall-shell, shell-status, capture)", sub)
 	}
 }
 
@@ -102,6 +106,8 @@ Query & Management Subcommands:
   unpin <id>        Remove a command bookmark (--repo)
   pins              List bookmarked commands for the current repo (--repo, --json)
   sessions          List terminal sessions for the current repo (-n, --repo, --json)
+  insights          Show slowest commands, failure hotspots, and active hours (--repo, -n, --json)
+  compact           Checkpoint WAL, VACUUM, and optimize memory.db (--json)
   clear             Delete stored commands for the current repo (--repo, --yes / -y)
   export            Export repository history (--repo, --format json|text, --limit, --out, --preview)
   import <file>     Import commands from a JSON export into the current repo (--repo <path>)
@@ -110,7 +116,7 @@ Query & Management Subcommands:
   pause             Pause RepoMemory command capture (--for <dur>, --reason <text>)
   resume            Resume RepoMemory command capture after a pause
   prune             Delete commands older than N days (--days <n>, --repo <name-or-path>)
-  check             Check SQLite DB integrity, schema, FTS5, and pause state (--rebuild-fts)
+  check             Check SQLite DB integrity, schema, FTS5, and pause state (--rebuild-fts, --repair)
 
 Shell Integration Subcommands:
   install-shell     Install shell capture hook (--shell powershell|bash|zsh, --profile, --binary)
@@ -1398,21 +1404,53 @@ func cmdMemoryCheck(ctx context.Context, workDir string, args []string, stdout i
 	fs := flag.NewFlagSet("memory check", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	rebuildFTS := fs.Bool("rebuild-fts", false, "rebuild the optional FTS5 index from stored commands")
+	repair := fs.Bool("repair", false, "back up a corrupt SQLite database and re-initialize a fresh one")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	store, err := openMemoryStore(workDir)
+	memCfg := loadRepoMemoryConfig(workDir)
+	dbPath, err := memory.ResolveDBPath(memCfg.cfg.Storage.Path)
 	if err != nil {
 		return err
+	}
+
+	store, openErr := memory.Open(dbPath)
+	if openErr != nil {
+		if !*repair {
+			return openErr
+		}
+		backup, recErr := memory.RecoverCorruptDB(dbPath)
+		if recErr != nil {
+			return fmt.Errorf("open failed (%v) and repair failed: %w", openErr, recErr)
+		}
+		fmt.Fprintf(stdout, "Backed up corrupt DB to: %s\n", backup)
+		store, err = memory.Open(dbPath)
+		if err != nil {
+			return err
+		}
+	}
+
+	ok, detail, chkErr := store.CheckIntegrity(ctx)
+	if (chkErr != nil || !ok) && *repair {
+		_ = store.Close()
+		backup, recErr := memory.RecoverCorruptDB(dbPath)
+		if recErr != nil {
+			return fmt.Errorf("integrity failed and repair failed: %w", recErr)
+		}
+		fmt.Fprintf(stdout, "Backed up corrupt DB to: %s\n", backup)
+		store, err = memory.Open(dbPath)
+		if err != nil {
+			return err
+		}
+		ok, detail, chkErr = store.CheckIntegrity(ctx)
 	}
 	defer store.Close()
+	if chkErr != nil {
+		return chkErr
+	}
 
 	version, err := store.SchemaVersion(ctx)
-	if err != nil {
-		return err
-	}
-	ok, detail, err := store.CheckIntegrity(ctx)
 	if err != nil {
 		return err
 	}
@@ -1438,6 +1476,93 @@ func cmdMemoryCheck(ctx context.Context, workDir string, args []string, stdout i
 	if !ok {
 		return fmt.Errorf("SQLite integrity check failed: %s", detail)
 	}
+	return nil
+}
+
+func cmdMemoryInsights(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory insights", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	limit := fs.Int("n", 5, "maximum items per category")
+	repoSel := fs.String("repo", "", "target repository name or path")
+	asJSON := fs.Bool("json", false, "output results as JSON")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"n": true, "repo": true})); err != nil {
+		return err
+	}
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	if repo == nil {
+		if *asJSON {
+			return writeJSON(stdout, map[string]any{})
+		}
+		fmt.Fprintln(stdout, "No recorded commands for this repository yet.")
+		return nil
+	}
+
+	ins, err := store.RepositoryInsights(ctx, repo.ID, *limit)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(stdout, ins)
+	}
+
+	fmt.Fprintf(stdout, "Insights for %s (%s)\n", ins.Repository.DisplayName, ins.Repository.RootPath)
+	fmt.Fprintln(stdout, "\nSlowest commands:")
+	if len(ins.SlowestCommands) == 0 {
+		fmt.Fprintln(stdout, "  (no duration measurements recorded yet)")
+	} else {
+		for _, s := range ins.SlowestCommands {
+			fmt.Fprintf(stdout, "  avg=%dms max=%dms (x%d)  %s\n", s.AvgDurationMS, s.MaxDurationMS, s.Count, summarizeCommand(s.Command, 70))
+		}
+	}
+
+	fmt.Fprintln(stdout, "\nFailure hotspots:")
+	if len(ins.FailingCommands) == 0 {
+		fmt.Fprintln(stdout, "  (no failed commands recorded)")
+	} else {
+		for _, f := range ins.FailingCommands {
+			fmt.Fprintf(stdout, "  %d/%d failed (%.0f%%)  %s\n", f.Failures, f.Total, f.FailureRate*100, summarizeCommand(f.Command, 70))
+		}
+	}
+
+	peakHour, peakCount := 0, 0
+	for h, cnt := range ins.ActiveHours {
+		if cnt > peakCount {
+			peakHour, peakCount = h, cnt
+		}
+	}
+	if peakCount > 0 {
+		fmt.Fprintf(stdout, "\nPeak activity hour: %02d:00 (%d command(s))\n", peakHour, peakCount)
+	}
+	return nil
+}
+
+func cmdMemoryCompact(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory compact", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	asJSON := fs.Bool("json", false, "output result as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	store, err := openMemoryStore(workDir)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	res, err := store.Compact(ctx)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(stdout, res)
+	}
+	fmt.Fprintf(stdout, "Compacted %s: %d -> %d bytes\n", store.Path(), res.BeforeBytes, res.AfterBytes)
 	return nil
 }
 
