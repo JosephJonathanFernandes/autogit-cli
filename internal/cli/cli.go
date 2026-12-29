@@ -27,7 +27,7 @@ import (
 )
 
 // Version is the current AutoGit CLI version.
-const Version = "v0.8.0"
+const Version = "v0.9.0"
 
 // Options configures CLI execution (primarily for testing).
 type Options struct {
@@ -131,7 +131,7 @@ Commands:
   stop       Gracefully stop a running AutoGit watcher
   pause      Temporarily pause automated commits (--for <dur>, --reason <text>)
   resume     Resume automated commits after a pause
-  status     Display repository status, branch, remote, and runner state (--json)
+  status     Display repository status, branch, remote, and runner state (--json, --files)
   run        Manually execute one cycle (--confirm, --dry-run)
   undo       Safely undo the latest unpushed local commit (keeps file edits)
   sync       Fetch remote, fast-forward if behind, and push if ahead
@@ -569,6 +569,7 @@ func cmdStatus(ctx context.Context, workDir string, args []string, stdout io.Wri
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	asJSON := fs.Bool("json", false, "output status as JSON")
+	showFiles := fs.Bool("files", false, "include file-by-file working tree breakdown")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -609,21 +610,44 @@ func cmdStatus(ctx context.Context, workDir string, args []string, stdout io.Wri
 	cfg, cfgErr := config.Load(cfgPath)
 
 	if *asJSON {
+		type statusFiles struct {
+			Staged     []string `json:"staged"`
+			Unstaged   []string `json:"unstaged"`
+			Untracked  []string `json:"untracked"`
+			Conflicted []string `json:"conflicted"`
+		}
+		var filesPtr *statusFiles
+		if *showFiles {
+			collectPaths := func(list []git.FileChange) []string {
+				out := make([]string, len(list))
+				for i, c := range list {
+					out[i] = c.Path
+				}
+				return out
+			}
+			filesPtr = &statusFiles{
+				Staged:     collectPaths(st.Staged),
+				Unstaged:   collectPaths(st.Unstaged),
+				Untracked:  collectPaths(st.Untracked),
+				Conflicted: collectPaths(st.Conflicted),
+			}
+		}
 		doc := struct {
-			Version    string   `json:"version"`
-			Git        string   `json:"git"`
-			Root       string   `json:"root"`
-			Branch     string   `json:"branch"`
-			Remotes    []string `json:"remotes"`
-			Running    bool     `json:"running"`
-			Paused     bool     `json:"paused"`
-			PID        int      `json:"pid"`
-			Staged     int      `json:"staged"`
-			Unstaged   int      `json:"unstaged"`
-			Untracked  int      `json:"untracked"`
-			Conflicted int      `json:"conflicted"`
-			ConfigOK   bool     `json:"config_ok"`
-			LogFile    string   `json:"log_file"`
+			Version    string       `json:"version"`
+			Git        string       `json:"git"`
+			Root       string       `json:"root"`
+			Branch     string       `json:"branch"`
+			Remotes    []string     `json:"remotes"`
+			Running    bool         `json:"running"`
+			Paused     bool         `json:"paused"`
+			PID        int          `json:"pid"`
+			Staged     int          `json:"staged"`
+			Unstaged   int          `json:"unstaged"`
+			Untracked  int          `json:"untracked"`
+			Conflicted int          `json:"conflicted"`
+			ConfigOK   bool         `json:"config_ok"`
+			LogFile    string       `json:"log_file"`
+			Files      *statusFiles `json:"files,omitempty"`
 		}{
 			Version:    Version,
 			Git:        gitVer,
@@ -639,6 +663,7 @@ func cmdStatus(ctx context.Context, workDir string, args []string, stdout io.Wri
 			Conflicted: len(st.Conflicted),
 			ConfigOK:   cfgErr == nil,
 			LogFile:    runner.LogFilePath(gitDir),
+			Files:      filesPtr,
 		}
 		return writeJSON(stdout, doc)
 	}
@@ -690,6 +715,21 @@ func cmdStatus(ctx context.Context, workDir string, args []string, stdout io.Wri
 	}
 
 	fmt.Fprintf(stdout, "Log file:        %s\n", runner.LogFilePath(gitDir))
+	if *showFiles {
+		printGroup := func(label string, list []git.FileChange) {
+			if len(list) == 0 {
+				return
+			}
+			fmt.Fprintf(stdout, "  %s (%d):\n", label, len(list))
+			for _, ch := range list {
+				fmt.Fprintf(stdout, "    - %s\n", ch.Path)
+			}
+		}
+		printGroup("Staged", st.Staged)
+		printGroup("Unstaged", st.Unstaged)
+		printGroup("Untracked", st.Untracked)
+		printGroup("Conflicted", st.Conflicted)
+	}
 	return nil
 }
 

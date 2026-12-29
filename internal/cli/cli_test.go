@@ -395,4 +395,22 @@ func TestCLIStatusAndDoctorJSON(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &dashDoc); err != nil {
 		t.Fatalf("invalid dashboard --json: %s (%v)", out.String(), err)
 	}
+
+	// status --files --json includes file breakdown
+	if err := os.WriteFile(filepath.Join(repoDir, "untracked.txt"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Execute(ctx, []string{"status", "--files", "--json"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf}); code != 0 {
+		t.Fatalf("status --files --json failed: code=%d err=%q", code, errBuf.String())
+	}
+	var stFiles struct {
+		Files struct {
+			Untracked []string `json:"untracked"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &stFiles); err != nil || len(stFiles.Files.Untracked) != 1 || stFiles.Files.Untracked[0] != "untracked.txt" {
+		t.Fatalf("invalid status --files --json: %s (%v)", out.String(), err)
+	}
 }

@@ -643,3 +643,56 @@ func TestCLIMemoryPinsSessionsAndJSON(t *testing.T) {
 		t.Fatalf("check --repair failed (code=%d, err=%s):\n%s", code, errStr, out)
 	}
 }
+
+func TestCLIMemoryGlobalSearchOverviewAndPrivacyTest(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AUTOGIT_HOME", home)
+	ctx := context.Background()
+
+	repoA, _ := setupRepo(t)
+	repoB, _ := setupRepo(t)
+
+	run := func(workDir string, args ...string) (int, string, string) {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		code := Execute(ctx, args, Options{WorkDir: workDir, Stdout: &out, Stderr: &errBuf})
+		return code, out.String(), errBuf.String()
+	}
+
+	if code, _, errStr := run(repoA, "memory", "capture", "--cwd", repoA, "--command", "docker compose up", "--session-id", "s1"); code != 0 {
+		t.Fatalf("capture A failed: %s", errStr)
+	}
+	if code, _, errStr := run(repoB, "memory", "capture", "--cwd", repoB, "--command", "docker build .", "--session-id", "s2"); code != 0 {
+		t.Fatalf("capture B failed: %s", errStr)
+	}
+
+	// --all-repos finds matches across both repos.
+	code, out, errStr := run(repoA, "memory", "search", "docker", "--all-repos", "--json")
+	if code != 0 {
+		t.Fatalf("search --all-repos failed: %s", errStr)
+	}
+	var matches []memory.GlobalCommandMatch
+	if err := json.Unmarshal([]byte(out), &matches); err != nil || len(matches) != 2 {
+		t.Fatalf("invalid search --all-repos output: %s (%v)", out, err)
+	}
+
+	// overview --json
+	code, out, errStr = run(repoA, "memory", "overview", "--json")
+	if code != 0 {
+		t.Fatalf("overview --json failed: %s", errStr)
+	}
+	var ov memory.GlobalOverview
+	if err := json.Unmarshal([]byte(out), &ov); err != nil || ov.TotalRepos != 2 || ov.TotalCommands != 2 {
+		t.Fatalf("invalid overview --json: %s (%v)", out, err)
+	}
+
+	// privacy-test --json
+	code, out, errStr = run(repoA, "memory", "privacy-test", "TOKEN=secret123456 go test", "--json")
+	if code != 0 {
+		t.Fatalf("privacy-test failed: %s", errStr)
+	}
+	var san memory.SanitizeResult
+	if err := json.Unmarshal([]byte(out), &san); err != nil || !san.Redacted || strings.Contains(san.Command, "secret123456") {
+		t.Fatalf("invalid privacy-test output: %s (%v)", out, err)
+	}
+}

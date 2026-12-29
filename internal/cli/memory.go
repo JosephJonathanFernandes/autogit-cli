@@ -55,6 +55,10 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Read
 		return cmdMemoryInsights(ctx, workDir, subArgs, stdout)
 	case "compact":
 		return cmdMemoryCompact(ctx, workDir, subArgs, stdout)
+	case "overview":
+		return cmdMemoryOverview(ctx, workDir, subArgs, stdout)
+	case "privacy-test":
+		return cmdMemoryPrivacyTest(ctx, workDir, subArgs, stdout)
 	case "clear":
 		return cmdMemoryClear(ctx, workDir, subArgs, stdin, stdout)
 	case "export":
@@ -85,7 +89,7 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Read
 		printMemoryUsage(stdout)
 		return nil
 	default:
-		return fmt.Errorf("unknown memory subcommand %q (expected recent, search, top, stats, repos, show, pin, unpin, pins, sessions, insights, compact, clear, export, import, relocate, workflows, pause, resume, prune, check, install-shell, uninstall-shell, shell-status, capture)", sub)
+		return fmt.Errorf("unknown memory subcommand %q (expected recent, search, top, stats, repos, show, pin, unpin, pins, sessions, insights, compact, overview, privacy-test, clear, export, import, relocate, workflows, pause, resume, prune, check, install-shell, uninstall-shell, shell-status, capture)", sub)
 	}
 }
 
@@ -97,7 +101,7 @@ Usage:
 
 Query & Management Subcommands:
   recent            Show recent commands for the current repo (-n, --success, --branch, --repo)
-  search <query>    Search commands in the current repo (-n, --success, --branch, --repo, --rank, --nl)
+  search <query>    Search commands in the current repo (-n, --success, --branch, --repo, --all-repos, --rank, --nl)
   top               Show most frequent commands in the current repo (-n, --success, --branch, --repo)
   stats             Show command statistics for the current repo (--repo, --json)
   repos             List all repositories tracked by RepoMemory (--json)
@@ -108,6 +112,8 @@ Query & Management Subcommands:
   sessions          List terminal sessions for the current repo (-n, --repo, --json)
   insights          Show slowest commands, failure hotspots, and active hours (--repo, -n, --json)
   compact           Checkpoint WAL, VACUUM, and optimize memory.db (--json)
+  overview          Show global RepoMemory summary across all tracked repositories (-n, --json)
+  privacy-test <cmd> Dry-run secret redaction and exclusion rules without storing (--json)
   clear             Delete stored commands for the current repo (--repo, --yes / -y)
   export            Export repository history (--repo, --format json|text, --limit, --out, --preview)
   import <file>     Import commands from a JSON export into the current repo (--repo <path>)
@@ -186,6 +192,7 @@ func cmdMemorySearch(ctx context.Context, workDir string, args []string, stdout 
 	successOnly := fs.Bool("success", false, "show only commands with exit code 0")
 	branch := fs.String("branch", "", "filter by Git branch")
 	repoSel := fs.String("repo", "", "target repository name or path")
+	allRepos := fs.Bool("all-repos", false, "explicitly search across all tracked repositories")
 	rank := fs.Bool("rank", false, "rank matches by relevance, frequency, success, and recency")
 	nl := fs.Bool("nl", false, "expand natural-language query terms locally and rank results")
 	asJSON := fs.Bool("json", false, "output results as JSON")
@@ -194,9 +201,51 @@ func cmdMemorySearch(ctx context.Context, workDir string, args []string, stdout 
 	}
 	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if query == "" {
-		return errors.New("usage: autogit memory search <query> [-n <count>] [--success] [--branch <name>] [--repo <name-or-path>] [--rank] [--nl] [--json]")
+		return errors.New("usage: autogit memory search <query> [-n <count>] [--success] [--branch <name>] [--repo <name-or-path> | --all-repos] [--rank] [--nl] [--json]")
+	}
+	if *allRepos && strings.TrimSpace(*repoSel) != "" {
+		return errors.New("cannot combine --all-repos and --repo")
 	}
 	effLimit := resolveLimit(*limit, *limitLong, fs)
+
+	if *allRepos {
+		store, err := openMemoryStore(workDir)
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+		matches, err := store.SearchAllRepositories(ctx, memory.SearchOptions{
+			Query:           query,
+			Limit:           effLimit,
+			SuccessOnly:     *successOnly,
+			Branch:          *branch,
+			Rank:            *rank,
+			NaturalLanguage: *nl,
+		})
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			if matches == nil {
+				matches = []memory.GlobalCommandMatch{}
+			}
+			return writeJSON(stdout, matches)
+		}
+		if len(matches) == 0 {
+			fmt.Fprintf(stdout, "No commands matching %q found across tracked repositories.\n", query)
+			return nil
+		}
+		tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "REPO\tID\tTIME\tEXIT\tCOMMAND")
+		for _, m := range matches {
+			ts := "-"
+			if !m.Command.Timestamp.IsZero() {
+				ts = m.Command.Timestamp.Local().Format("2006-01-02 15:04")
+			}
+			fmt.Fprintf(tw, "%s\t%d\t%s\t%d\t%s\n", m.RepoName, m.Command.ID, ts, m.Command.ExitCode, summarizeCommand(m.Command.Command, 75))
+		}
+		return tw.Flush()
+	}
 
 	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
 	if err != nil {
@@ -1563,6 +1612,83 @@ func cmdMemoryCompact(ctx context.Context, workDir string, args []string, stdout
 		return writeJSON(stdout, res)
 	}
 	fmt.Fprintf(stdout, "Compacted %s: %d -> %d bytes\n", store.Path(), res.BeforeBytes, res.AfterBytes)
+	return nil
+}
+
+func cmdMemoryOverview(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory overview", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	limit := fs.Int("n", 5, "maximum top repositories to list")
+	asJSON := fs.Bool("json", false, "output overview as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	store, err := openMemoryStore(workDir)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	ov, err := store.Overview(ctx, *limit)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(stdout, ov)
+	}
+
+	fmt.Fprintf(stdout, "Database path:   %s (%d bytes)\n", ov.DBPath, ov.DBSizeBytes)
+	fmt.Fprintf(stdout, "Tracked repos:   %d\n", ov.TotalRepos)
+	fmt.Fprintf(stdout, "Total commands:  %d (ok=%d, fail=%d)\n", ov.TotalCommands, ov.SuccessCount, ov.FailureCount)
+	if len(ov.TopRepos) > 0 {
+		fmt.Fprintln(stdout, "\nMost active repositories:")
+		tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "NAME\tCOMMANDS\tROOT PATH")
+		for _, r := range ov.TopRepos {
+			fmt.Fprintf(tw, "%s\t%d\t%s\n", r.Repository.DisplayName, r.CommandCount, r.Repository.RootPath)
+		}
+		return tw.Flush()
+	}
+	return nil
+}
+
+func cmdMemoryPrivacyTest(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory privacy-test", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	asJSON := fs.Bool("json", false, "output result as JSON")
+	if err := fs.Parse(reorderFlags(args, nil)); err != nil {
+		return err
+	}
+	sample := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if sample == "" {
+		return errors.New("usage: autogit memory privacy-test <command> [--json]")
+	}
+
+	cfgRoot := workDir
+	if repo, err := memory.DiscoverRepository(ctx, workDir); err == nil {
+		cfgRoot = repo.RootPath
+	}
+	memCfg := loadRepoMemoryConfig(cfgRoot)
+	res := memory.SanitizeCommand(sample, memory.PrivacyOptions{
+		RedactSecrets:    memCfg.cfg.Privacy.RedactSecrets,
+		ExcludeSensitive: memCfg.cfg.Privacy.ExcludeSensitive,
+		ExcludePatterns:  memCfg.cfg.Privacy.ExcludePatterns,
+		MaxCommandLength: memCfg.cfg.Privacy.MaxCommandLength,
+	})
+	if *asJSON {
+		return writeJSON(stdout, res)
+	}
+
+	fmt.Fprintf(stdout, "Excluded:  %v\n", res.Excluded)
+	fmt.Fprintf(stdout, "Redacted:  %v\n", res.Redacted)
+	fmt.Fprintf(stdout, "Truncated: %v\n", res.Truncated)
+	if res.Reason != "" {
+		fmt.Fprintf(stdout, "Reason:    %s\n", res.Reason)
+	}
+	if !res.Excluded {
+		fmt.Fprintf(stdout, "Stored as: %s\n", res.Command)
+	}
 	return nil
 }
 
