@@ -2,6 +2,11 @@
 
 All notable changes to `autogit-cli` are documented in this file.
 
+## [0.8.0] - 2026-12-29
+- Added `autogit memory insights` (slowest commands, failure hotspots, hourly activity distribution) with `--json` support.
+- Added `autogit memory compact` (`PRAGMA wal_checkpoint(TRUNCATE)`, `VACUUM`, `PRAGMA optimize`) and `autogit memory check --repair` (safe `.corrupt.<timestamp>` backup + fresh DB re-init).
+- Added `--json` structured output parity across `history`, `stats`, `config`, and `dashboard`.
+
 ## [0.7.0] - 2026-12-28
 - Added `.gitattributes` to enforce consistent cross-platform LF line endings across Go, shell, YAML, Markdown, and JSON files.
 - Added RepoMemory command bookmarks/pins (`command_pins` table via migration v3, `autogit memory pin` / `unpin` / `pins`).

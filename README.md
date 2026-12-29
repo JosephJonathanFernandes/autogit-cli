@@ -4,7 +4,7 @@
 
 Works on **Windows 11**, **Linux**, and **macOS** — with zero Node.js, Python, or Bash runtime dependencies.
 
-## Features (v0.7.0)
+## Features (v0.8.0)
 
 - **Smart Init Presets & Interactive Setup**: `autogit init --preset <go|node|python|strict>` or `autogit init --interactive` (`-i`).
 - **Recursive File Watching**: Powered by `fsnotify`, automatically tracks newly created subdirectories, modifications, deletions, and renames.
@@ -93,14 +93,14 @@ autogit stop
 | `autogit run [--confirm] [--dry-run]` | Manually trigger one cycle (or preview without modifying Git state) |
 | `autogit undo` | Safely undo the latest unpushed local commit (keeps file edits) |
 | `autogit sync` | Fetch remote, report ahead/behind, fast-forward pull if behind, push if ahead |
-| `autogit history [-n count]` | Display recent commits annotated with `[pushed]` or `[local]` |
+| `autogit history [-n count] [--json]` | Display recent commits annotated with `[pushed]` or `[local]` |
 | `autogit logs [-n count]` | Display recent lines from `.git/autogit/autogit.log` (default: 50) |
-| `autogit stats` | Summarize commits, pushes, push failures, pauses, skipped sensitive files, and errors |
-| `autogit config [set <key> <value>]` | Display configuration/docs or update and validate a setting |
+| `autogit stats [--json]` | Summarize commits, pushes, push failures, pauses, skipped sensitive files, and errors |
+| `autogit config [--json] \| [set <key> <value>]` | Display configuration/docs or update and validate a setting |
 | `autogit ignore <pattern> [pattern...]` | Append deduplicated pattern(s) to `.autogitignore` |
 | `autogit doctor [--json]` | Run preflight `[PASS]` / `[WARN]` / `[FAIL]` health checks |
 | `autogit repos <add\|remove\|list\|start-all\|stop-all> [path]` | Manage tracked repositories in `~/.autogit/repos.json` (`AUTOGIT_HOME` overrides location) |
-| `autogit dashboard [--refresh seconds]` | Show aligned status table across all registered repositories |
+| `autogit dashboard [--refresh seconds] [--json]` | Show aligned status table across all registered repositories |
 | `autogit memory <subcommand>` | Optional repo-scoped terminal command memory (see below) |
 | `autogit completion <powershell\|bash\|zsh>` | Generate shell tab-completion script |
 | `autogit version` | Display the AutoGit version |
@@ -164,6 +164,8 @@ autogit memory clear --yes
 | `autogit memory unpin <id> [--repo]` | Remove a command bookmark |
 | `autogit memory pins [--repo] [--json]` | List bookmarked commands for the current repo |
 | `autogit memory sessions [-n] [--repo] [--json]` | List terminal sessions and command counts for the current repo |
+| `autogit memory insights [-n] [--repo] [--json]` | Show slowest commands, failure hotspots, and peak activity hours |
+| `autogit memory compact [--json]` | Checkpoint WAL, `VACUUM`, and optimize `memory.db` |
 | `autogit memory clear [--repo] [--yes / -y]` | Delete stored commands for one repository |
 | `autogit memory export [--repo] [--format json\|text] [--limit] [--out] [--preview]` | Export or preview repository history |
 | `autogit memory import <file.json> [--repo <path>]` | Import commands from a JSON export into a repo (deduplicates & redacts) |
@@ -171,7 +173,7 @@ autogit memory clear --yes
 | `autogit memory workflows <discover\|list\|show\|create\|rename\|delete>` | Discover recurring sequences and manage named workflows (never auto-executed) |
 | `autogit memory pause [--for <dur>] [--reason <text>]` / `resume` | Pause or resume capture via `~/.autogit/memory.paused.json` |
 | `autogit memory prune [--days <n>] [--repo] [--all]` | Delete commands older than N days |
-| `autogit memory check [--rebuild-fts]` | Run `PRAGMA quick_check`, inspect schema/FTS5/pause state, optionally rebuild FTS5 |
+| `autogit memory check [--rebuild-fts] [--repair]` | Run `PRAGMA quick_check`, inspect schema/FTS5/pause state, optionally rebuild or repair |
 | `autogit memory install-shell\|uninstall-shell\|shell-status [--shell powershell\|bash\|zsh]` | Manage idempotent shell capture hooks |
 
 ### Privacy, Security & Limitations
