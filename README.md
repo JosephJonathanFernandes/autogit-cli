@@ -4,7 +4,7 @@
 
 Works on **Windows 11**, **Linux**, and **macOS** — with zero Node.js, Python, or Bash runtime dependencies.
 
-## Features (v0.8.0)
+## Features (v0.9.0)
 
 - **Smart Init Presets & Interactive Setup**: `autogit init --preset <go|node|python|strict>` or `autogit init --interactive` (`-i`).
 - **Recursive File Watching**: Powered by `fsnotify`, automatically tracks newly created subdirectories, modifications, deletions, and renames.
@@ -89,7 +89,7 @@ autogit stop
 | `autogit stop` | Signal a running watcher to exit cleanly via `.git/autogit/stop` |
 | `autogit pause [--for <dur>] [--reason <text>]` | Temporarily pause automated commits (auto-resumes if `--for` is set) |
 | `autogit resume` | Resume automated commits after a pause |
-| `autogit status [--json]` | Show Git version, repo root, branch, remotes, runner/pause state, and counts |
+| `autogit status [--json] [--files]` | Show Git version, repo root, branch, remotes, runner/pause state, counts, and optional file breakdown |
 | `autogit run [--confirm] [--dry-run]` | Manually trigger one cycle (or preview without modifying Git state) |
 | `autogit undo` | Safely undo the latest unpushed local commit (keeps file edits) |
 | `autogit sync` | Fetch remote, report ahead/behind, fast-forward pull if behind, push if ahead |
@@ -155,7 +155,7 @@ autogit memory clear --yes
 | Command | Description |
 | :--- | :--- |
 | `autogit memory recent [-n] [--success] [--branch] [--repo]` | Show recent commands for the current Git repo |
-| `autogit memory search <query> [-n] [--success] [--branch] [--repo] [--rank] [--nl]` | FTS5 + `LIKE` fallback search with optional relevance ranking and local NL expansion |
+| `autogit memory search <query> [-n] [--success] [--branch] [--repo \| --all-repos] [--rank] [--nl]` | FTS5 + `LIKE` fallback search with optional cross-repo opt-in, ranking, and local NL expansion |
 | `autogit memory top [-n] [--success] [--branch] [--repo]` | Most frequently run commands with success/fail counts and avg duration |
 | `autogit memory stats [--repo]` | Aggregate counts, unique commands, sessions, and top branches |
 | `autogit memory repos` | List all tracked repositories and command counts |
@@ -166,6 +166,8 @@ autogit memory clear --yes
 | `autogit memory sessions [-n] [--repo] [--json]` | List terminal sessions and command counts for the current repo |
 | `autogit memory insights [-n] [--repo] [--json]` | Show slowest commands, failure hotspots, and peak activity hours |
 | `autogit memory compact [--json]` | Checkpoint WAL, `VACUUM`, and optimize `memory.db` |
+| `autogit memory overview [-n] [--json]` | Show global RepoMemory summary across all tracked repositories |
+| `autogit memory privacy-test <cmd> [--json]` | Dry-run secret redaction and exclusion rules without writing to SQLite |
 | `autogit memory clear [--repo] [--yes / -y]` | Delete stored commands for one repository |
 | `autogit memory export [--repo] [--format json\|text] [--limit] [--out] [--preview]` | Export or preview repository history |
 | `autogit memory import <file.json> [--repo <path>]` | Import commands from a JSON export into a repo (deduplicates & redacts) |

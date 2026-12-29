@@ -2,6 +2,11 @@
 
 All notable changes to `autogit-cli` are documented in this file.
 
+## [0.9.0] - 2026-12-29
+- Added explicit cross-repo opt-in search (`autogit memory search <query> --all-repos`) and global summary (`autogit memory overview`).
+- Added `autogit memory privacy-test <command>` to dry-run secret redaction and exclusion patterns without writing to SQLite.
+- Added `autogit status --files` (and `files` field in `status --json`) for read-only file-by-file working tree inspection.
+
 ## [0.8.0] - 2026-12-29
 - Added `autogit memory insights` (slowest commands, failure hotspots, hourly activity distribution) with `--json` support.
 - Added `autogit memory compact` (`PRAGMA wal_checkpoint(TRUNCATE)`, `VACUUM`, `PRAGMA optimize`) and `autogit memory check --repair` (safe `.corrupt.<timestamp>` backup + fresh DB re-init).
