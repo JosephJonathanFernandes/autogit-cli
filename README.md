@@ -4,7 +4,7 @@
 
 Works on **Windows 11**, **Linux**, and **macOS** — with zero Node.js, Python, or Bash runtime dependencies.
 
-## Features (v0.9.0)
+## Features (v1.0.0)
 
 - **Smart Init Presets & Interactive Setup**: `autogit init --preset <go|node|python|strict>` or `autogit init --interactive` (`-i`).
 - **Recursive File Watching**: Powered by `fsnotify`, automatically tracks newly created subdirectories, modifications, deletions, and renames.
@@ -168,6 +168,7 @@ autogit memory clear --yes
 | `autogit memory compact [--json]` | Checkpoint WAL, `VACUUM`, and optimize `memory.db` |
 | `autogit memory overview [-n] [--json]` | Show global RepoMemory summary across all tracked repositories |
 | `autogit memory privacy-test <cmd> [--json]` | Dry-run secret redaction and exclusion rules without writing to SQLite |
+| `autogit memory gc [--dry-run] [--yes] [--json]` | Remove tracked repository records whose directories no longer exist on disk |
 | `autogit memory clear [--repo] [--yes / -y]` | Delete stored commands for one repository |
 | `autogit memory export [--repo] [--format json\|text] [--limit] [--out] [--preview]` | Export or preview repository history |
 | `autogit memory import <file.json> [--repo <path>]` | Import commands from a JSON export into a repo (deduplicates & redacts) |

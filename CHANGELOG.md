@@ -2,6 +2,11 @@
 
 All notable changes to `autogit-cli` are documented in this file.
 
+## [1.0.0] - 2026-12-30
+- Added `--since <duration|date>` (`24h`, `7d`, `YYYY-MM-DD`) time-window filtering to `autogit memory recent` and `autogit memory search`.
+- Added `autogit memory gc` (`--dry-run`, `--yes`, `--json`) to clean up orphan repository records whose directories no longer exist on disk.
+- Added `autogit version --json` for full JSON parity across CLI inspection commands.
+
 ## [0.9.0] - 2026-12-29
 - Added explicit cross-repo opt-in search (`autogit memory search <query> --all-repos`) and global summary (`autogit memory overview`).
 - Added `autogit memory privacy-test <command>` to dry-run secret redaction and exclusion patterns without writing to SQLite.
