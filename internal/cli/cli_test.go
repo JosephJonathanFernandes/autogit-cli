@@ -413,4 +413,15 @@ func TestCLIStatusAndDoctorJSON(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &stFiles); err != nil || len(stFiles.Files.Untracked) != 1 || stFiles.Files.Untracked[0] != "untracked.txt" {
 		t.Fatalf("invalid status --files --json: %s (%v)", out.String(), err)
 	}
+
+	// version --json
+	out.Reset()
+	errBuf.Reset()
+	if code := Execute(ctx, []string{"version", "--json"}, Options{Stdout: &out, Stderr: &errBuf}); code != 0 {
+		t.Fatalf("version --json failed: code=%d err=%q", code, errBuf.String())
+	}
+	var verDoc map[string]string
+	if err := json.Unmarshal(out.Bytes(), &verDoc); err != nil || verDoc["version"] != Version {
+		t.Fatalf("invalid version --json: %s (%v)", out.String(), err)
+	}
 }

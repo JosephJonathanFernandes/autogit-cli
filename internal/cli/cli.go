@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -27,7 +28,7 @@ import (
 )
 
 // Version is the current AutoGit CLI version.
-const Version = "v0.9.0"
+const Version = "v1.0.0"
 
 // Options configures CLI execution (primarily for testing).
 type Options struct {
@@ -103,7 +104,16 @@ func Execute(ctx context.Context, args []string, opts Options) int {
 	case "completion":
 		err = cmdCompletion(cmdArgs, stdout)
 	case "version", "--version", "-v":
-		fmt.Fprintf(stdout, "autogit %s\n", Version)
+		if len(cmdArgs) == 1 && cmdArgs[0] == "--json" {
+			err = writeJSON(stdout, map[string]string{
+				"version": Version,
+				"go":      runtime.Version(),
+				"os":      runtime.GOOS,
+				"arch":    runtime.GOARCH,
+			})
+		} else {
+			fmt.Fprintf(stdout, "autogit %s\n", Version)
+		}
 	case "help", "--help", "-h":
 		printUsage(stdout)
 	default:

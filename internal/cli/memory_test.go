@@ -695,4 +695,24 @@ func TestCLIMemoryGlobalSearchOverviewAndPrivacyTest(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &san); err != nil || !san.Redacted || strings.Contains(san.Command, "secret123456") {
 		t.Fatalf("invalid privacy-test output: %s (%v)", out, err)
 	}
+
+	// --since filter
+	code, out, errStr = run(repoA, "memory", "recent", "--since", "24h", "--json")
+	if code != 0 || !strings.Contains(out, "docker compose up") {
+		t.Fatalf("recent --since 24h failed (code=%d, err=%s): %s", code, errStr, out)
+	}
+
+	// gc --dry-run and gc --yes after deleting repoB on disk
+	makeTreeWritable(repoB)
+	if err := os.RemoveAll(repoB); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errStr = run(repoA, "memory", "gc", "--dry-run")
+	if code != 0 || !strings.Contains(out, filepath.Base(repoB)) {
+		t.Fatalf("gc --dry-run failed (code=%d, err=%s): %s", code, errStr, out)
+	}
+	code, out, errStr = run(repoA, "memory", "gc", "--yes")
+	if code != 0 || !strings.Contains(out, "Removed 1 orphan") {
+		t.Fatalf("gc --yes failed (code=%d, err=%s): %s", code, errStr, out)
+	}
 }

@@ -15,8 +15,9 @@ var topLevelCommands = []string{
 var memorySubcommands = []string{
 	"recent", "search", "top", "stats", "repos", "show", "pin", "unpin",
 	"pins", "sessions", "insights", "compact", "overview", "privacy-test",
-	"clear", "export", "import", "relocate", "workflows", "pause", "resume",
-	"prune", "check", "install-shell", "uninstall-shell", "shell-status", "help",
+	"gc", "clear", "export", "import", "relocate", "workflows", "pause",
+	"resume", "prune", "check", "install-shell", "uninstall-shell",
+	"shell-status", "help",
 }
 
 var workflowActions = []string{
