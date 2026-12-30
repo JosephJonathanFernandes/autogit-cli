@@ -1,6 +1,10 @@
 # AutoGit
 
-**AutoGit** is a lightweight, safety-first Go CLI that watches Git repositories, skips secrets and oversized files, runs optional pre-commit checks, generates Conventional Commit messages, commits, and pushes automatically.
+[![CI](https://github.com/JosephJonathanFernandes/autogit-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/JosephJonathanFernandes/autogit-cli/actions/workflows/ci.yml)
+[![Go Version](https://img.shields.io/badge/go-1.27+-00ADD8?logo=go)](go.mod)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
+**AutoGit** is a lightweight, safety-first Go CLI that watches Git repositories, skips secrets and oversized files, runs optional pre-commit checks, generates Conventional Commit messages, commits, and pushes automatically — paired with **RepoMemory**, an optional local-only SQLite command history and workflow assistant.
 
 Works on **Windows 11**, **Linux**, and **macOS** — with zero Node.js, Python, or Bash runtime dependencies.
 
