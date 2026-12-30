@@ -530,6 +530,10 @@ func (s *SQLiteStore) RecentCommands(ctx context.Context, repoID int64, opts Lis
 		clauses = append(clauses, "session_id = ?")
 		args = append(args, sess)
 	}
+	if !opts.Since.IsZero() {
+		clauses = append(clauses, "timestamp >= ?")
+		args = append(args, opts.Since.UTC().Format(time.RFC3339Nano))
+	}
 	args = append(args, limit)
 
 	query := fmt.Sprintf(`

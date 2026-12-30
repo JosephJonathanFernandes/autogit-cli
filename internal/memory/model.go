@@ -94,6 +94,7 @@ type ListOptions struct {
 	SuccessOnly bool
 	Branch      string
 	SessionID   string
+	Since       time.Time
 }
 
 // RelocationCandidate reports an existing repository record that shares a

@@ -17,6 +17,7 @@ type SearchOptions struct {
 	Limit           int
 	SuccessOnly     bool
 	Branch          string
+	Since           time.Time
 	Rank            bool
 	NaturalLanguage bool
 }
@@ -116,6 +117,7 @@ func (s *SQLiteStore) SearchCommands(ctx context.Context, repoID int64, opts Sea
 			Limit:       opts.Limit,
 			SuccessOnly: opts.SuccessOnly,
 			Branch:      opts.Branch,
+			Since:       opts.Since,
 		})
 	}
 
@@ -133,14 +135,14 @@ func (s *SQLiteStore) SearchCommands(ctx context.Context, repoID int64, opts Sea
 
 	if s.fts5 {
 		if ftsQuery := buildSafeFTS5Query(queryText); ftsQuery != "" {
-			results, err := s.searchFTS5Locked(ctx, repoID, ftsQuery, limit, opts.SuccessOnly, opts.Branch)
+			results, err := s.searchFTS5Locked(ctx, repoID, ftsQuery, limit, opts.SuccessOnly, opts.Branch, opts.Since)
 			if err == nil && len(results) > 0 {
 				return results, nil
 			}
 		}
 	}
 
-	return s.searchLikeLocked(ctx, repoID, queryText, limit, opts.SuccessOnly, opts.Branch)
+	return s.searchLikeLocked(ctx, repoID, queryText, limit, opts.SuccessOnly, opts.Branch, opts.Since)
 }
 
 func (s *SQLiteStore) searchRanked(ctx context.Context, repoID int64, queryText string, limit int, opts SearchOptions) ([]Command, error) {
@@ -167,14 +169,14 @@ func (s *SQLiteStore) searchRanked(ctx context.Context, repoID int64, queryText 
 	var candidates []Command
 	if s.fts5 {
 		if ftsQuery := buildSafeFTS5OrQuery(terms); ftsQuery != "" {
-			results, err := s.searchFTS5Locked(ctx, repoID, ftsQuery, candidateLimit, opts.SuccessOnly, opts.Branch)
+			results, err := s.searchFTS5Locked(ctx, repoID, ftsQuery, candidateLimit, opts.SuccessOnly, opts.Branch, opts.Since)
 			if err == nil && len(results) > 0 {
 				candidates = results
 			}
 		}
 	}
 	if len(candidates) == 0 {
-		results, err := s.searchLikeAnyLocked(ctx, repoID, terms, candidateLimit, opts.SuccessOnly, opts.Branch)
+		results, err := s.searchLikeAnyLocked(ctx, repoID, terms, candidateLimit, opts.SuccessOnly, opts.Branch, opts.Since)
 		if err != nil {
 			return nil, err
 		}
@@ -258,7 +260,7 @@ func (s *SQLiteStore) searchRanked(ctx context.Context, repoID int64, queryText 
 	return out, nil
 }
 
-func (s *SQLiteStore) searchFTS5Locked(ctx context.Context, repoID int64, ftsQuery string, limit int, successOnly bool, branch string) ([]Command, error) {
+func (s *SQLiteStore) searchFTS5Locked(ctx context.Context, repoID int64, ftsQuery string, limit int, successOnly bool, branch string, since time.Time) ([]Command, error) {
 	clauses := []string{"c.repo_id = ?", "commands_fts MATCH ?"}
 	args := []any{repoID, ftsQuery}
 	if successOnly {
@@ -267,6 +269,10 @@ func (s *SQLiteStore) searchFTS5Locked(ctx context.Context, repoID int64, ftsQue
 	if b := strings.TrimSpace(branch); b != "" {
 		clauses = append(clauses, "c.branch = ?")
 		args = append(args, b)
+	}
+	if !since.IsZero() {
+		clauses = append(clauses, "c.timestamp >= ?")
+		args = append(args, since.UTC().Format(time.RFC3339Nano))
 	}
 	args = append(args, limit)
 
@@ -287,7 +293,7 @@ func (s *SQLiteStore) searchFTS5Locked(ctx context.Context, repoID int64, ftsQue
 	return scanCommandRows(rows)
 }
 
-func (s *SQLiteStore) searchLikeLocked(ctx context.Context, repoID int64, rawQuery string, limit int, successOnly bool, branch string) ([]Command, error) {
+func (s *SQLiteStore) searchLikeLocked(ctx context.Context, repoID int64, rawQuery string, limit int, successOnly bool, branch string, since time.Time) ([]Command, error) {
 	pattern := "%" + escapeLikePattern(strings.ToLower(rawQuery)) + "%"
 	clauses := []string{"repo_id = ?", `LOWER(command) LIKE ? ESCAPE '\'`}
 	args := []any{repoID, pattern}
@@ -297,6 +303,10 @@ func (s *SQLiteStore) searchLikeLocked(ctx context.Context, repoID int64, rawQue
 	if b := strings.TrimSpace(branch); b != "" {
 		clauses = append(clauses, "branch = ?")
 		args = append(args, b)
+	}
+	if !since.IsZero() {
+		clauses = append(clauses, "timestamp >= ?")
+		args = append(args, since.UTC().Format(time.RFC3339Nano))
 	}
 	args = append(args, limit)
 
@@ -316,7 +326,7 @@ func (s *SQLiteStore) searchLikeLocked(ctx context.Context, repoID int64, rawQue
 	return scanCommandRows(rows)
 }
 
-func (s *SQLiteStore) searchLikeAnyLocked(ctx context.Context, repoID int64, terms []string, limit int, successOnly bool, branch string) ([]Command, error) {
+func (s *SQLiteStore) searchLikeAnyLocked(ctx context.Context, repoID int64, terms []string, limit int, successOnly bool, branch string, since time.Time) ([]Command, error) {
 	likeClauses := make([]string, 0, len(terms))
 	args := []any{repoID}
 	for _, tok := range terms {
@@ -330,6 +340,10 @@ func (s *SQLiteStore) searchLikeAnyLocked(ctx context.Context, repoID int64, ter
 	if b := strings.TrimSpace(branch); b != "" {
 		clauses = append(clauses, "branch = ?")
 		args = append(args, b)
+	}
+	if !since.IsZero() {
+		clauses = append(clauses, "timestamp >= ?")
+		args = append(args, since.UTC().Format(time.RFC3339Nano))
 	}
 	args = append(args, limit)
 
