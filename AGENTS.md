@@ -1,6 +1,6 @@
 # AGENTS.md — autogit-cli
 
-Single-module Go CLI (`module autogit`, `go 1.27.5`, currently `v1.0.0`) that watches Git repositories, stages eligible changes, runs optional pre-commit checks, generates Conventional Commit messages, commits, and pushes automatically.
+Single-module Go CLI (`module autogit`, `go 1.27.5`, currently `v1.1.0`) that watches Git repositories, stages eligible changes, runs optional pre-commit checks, generates Conventional Commit messages, commits, and pushes automatically.
 
 Keep dependencies minimal: Go standard library + `github.com/fsnotify/fsnotify v1.10.1` + `modernc.org/sqlite v1.64.0` (pure-Go SQLite for optional RepoMemory). Do not add Node.js, Python, Bash, or external CLI runtime requirements.
 

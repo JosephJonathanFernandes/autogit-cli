@@ -8,7 +8,7 @@
 
 Works on **Windows 11**, **Linux**, and **macOS** — with zero Node.js, Python, or Bash runtime dependencies.
 
-## Features (v1.0.0)
+## Features (v1.1.0)
 
 - **Smart Init Presets & Interactive Setup**: `autogit init --preset <go|node|python|strict>` or `autogit init --interactive` (`-i`).
 - **Recursive File Watching**: Powered by `fsnotify`, automatically tracks newly created subdirectories, modifications, deletions, and renames.
@@ -98,7 +98,8 @@ autogit stop
 | `autogit undo` | Safely undo the latest unpushed local commit (keeps file edits) |
 | `autogit sync` | Fetch remote, report ahead/behind, fast-forward pull if behind, push if ahead |
 | `autogit history [-n count] [--json]` | Display recent commits annotated with `[pushed]` or `[local]` |
-| `autogit logs [-n count]` | Display recent lines from `.git/autogit/autogit.log` (default: 50) |
+| `autogit diff [--staged]` | Show read-only working tree (or staged index) diff summary |
+| `autogit logs [-n count] [--grep <text>] [--json]` | Display recent lines from `.git/autogit/autogit.log` (default: 50) |
 | `autogit stats [--json]` | Summarize commits, pushes, push failures, pauses, skipped sensitive files, and errors |
 | `autogit config [--json] \| [set <key> <value>]` | Display configuration/docs or update and validate a setting |
 | `autogit ignore <pattern> [pattern...]` | Append deduplicated pattern(s) to `.autogitignore` |

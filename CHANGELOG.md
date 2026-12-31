@@ -2,6 +2,11 @@
 
 All notable changes to `autogit-cli` are documented in this file.
 
+## [1.1.0] - 2026-12-31
+- Added `autogit diff [--staged]` for read-only working tree and index diff summaries.
+- Added `--grep <text>` and `--json` flags to `autogit logs`.
+- Added `autogit memory workflows export <name> [--format shell|json]` (read-only) and `autogit memory shell-status --all`.
+
 ## [1.0.0] - 2026-12-30
 - Added `--since <duration|date>` (`24h`, `7d`, `YYYY-MM-DD`) time-window filtering to `autogit memory recent` and `autogit memory search`.
 - Added `autogit memory gc` (`--dry-run`, `--yes`, `--json`) to clean up orphan repository records whose directories no longer exist on disk.
