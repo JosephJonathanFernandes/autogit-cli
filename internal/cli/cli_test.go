@@ -424,4 +424,27 @@ func TestCLIStatusAndDoctorJSON(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &verDoc); err != nil || verDoc["version"] != Version {
 		t.Fatalf("invalid version --json: %s (%v)", out.String(), err)
 	}
+
+	// diff (unstaged) and diff --staged
+	out.Reset()
+	errBuf.Reset()
+	if code := Execute(ctx, []string{"diff"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf}); code != 0 {
+		t.Fatalf("diff failed: code=%d err=%q", code, errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Execute(ctx, []string{"diff", "--staged"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf}); code != 0 {
+		t.Fatalf("diff --staged failed: code=%d err=%q", code, errBuf.String())
+	}
+
+	// logs --json
+	out.Reset()
+	errBuf.Reset()
+	if code := Execute(ctx, []string{"logs", "--json"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf}); code != 0 {
+		t.Fatalf("logs --json failed: code=%d err=%q", code, errBuf.String())
+	}
+	var logLines []string
+	if err := json.Unmarshal(out.Bytes(), &logLines); err != nil {
+		t.Fatalf("invalid logs --json: %s (%v)", out.String(), err)
+	}
 }

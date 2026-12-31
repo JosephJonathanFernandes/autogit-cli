@@ -8,7 +8,7 @@ import (
 
 var topLevelCommands = []string{
 	"init", "start", "stop", "pause", "resume", "status", "run",
-	"undo", "sync", "history", "logs", "stats", "config", "ignore",
+	"undo", "sync", "history", "diff", "logs", "stats", "config", "ignore",
 	"doctor", "repos", "dashboard", "memory", "completion", "version", "help",
 }
 
@@ -21,7 +21,7 @@ var memorySubcommands = []string{
 }
 
 var workflowActions = []string{
-	"discover", "list", "show", "create", "rename", "delete", "help",
+	"discover", "list", "show", "export", "create", "rename", "delete", "help",
 }
 
 var reposActions = []string{

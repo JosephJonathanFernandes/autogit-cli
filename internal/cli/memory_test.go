@@ -380,6 +380,11 @@ func TestCLIMemoryWorkflows(t *testing.T) {
 		t.Fatalf("workflows show failed (code=%d, err=%s):\n%s", code, errStr, out)
 	}
 
+	code, out, errStr = run("memory", "workflows", "export", "ship", "--format", "shell")
+	if code != 0 || !strings.Contains(out, "go test ./...") {
+		t.Fatalf("workflows export failed (code=%d, err=%s):\n%s", code, errStr, out)
+	}
+
 	code, out, errStr = run("memory", "workflows", "rename", "ship", "release")
 	if code != 0 || !strings.Contains(out, `Renamed workflow "ship" to "release"`) {
 		t.Fatalf("workflows rename failed (code=%d, err=%s):\n%s", code, errStr, out)
@@ -714,5 +719,10 @@ func TestCLIMemoryGlobalSearchOverviewAndPrivacyTest(t *testing.T) {
 	code, out, errStr = run(repoA, "memory", "gc", "--yes")
 	if code != 0 || !strings.Contains(out, "Removed 1 orphan") {
 		t.Fatalf("gc --yes failed (code=%d, err=%s): %s", code, errStr, out)
+	}
+
+	code, out, errStr = run(repoA, "memory", "shell-status", "--all")
+	if code != 0 || !strings.Contains(out, "powershell") || !strings.Contains(out, "bash") || !strings.Contains(out, "zsh") {
+		t.Fatalf("shell-status --all failed (code=%d, err=%s):\n%s", code, errStr, out)
 	}
 }

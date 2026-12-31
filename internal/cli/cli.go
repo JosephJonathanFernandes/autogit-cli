@@ -28,7 +28,7 @@ import (
 )
 
 // Version is the current AutoGit CLI version.
-const Version = "v1.0.0"
+const Version = "v1.1.0"
 
 // Options configures CLI execution (primarily for testing).
 type Options struct {
@@ -85,6 +85,8 @@ func Execute(ctx context.Context, args []string, opts Options) int {
 		err = cmdSync(ctx, opts.WorkDir, stdout)
 	case "history":
 		err = cmdHistory(ctx, opts.WorkDir, cmdArgs, stdout)
+	case "diff":
+		err = cmdDiff(ctx, opts.WorkDir, cmdArgs, stdout)
 	case "logs":
 		err = cmdLogs(ctx, opts.WorkDir, cmdArgs, stdout)
 	case "config":
@@ -146,7 +148,8 @@ Commands:
   undo       Safely undo the latest unpushed local commit (keeps file edits)
   sync       Fetch remote, fast-forward if behind, and push if ahead
   history    Show recent commits with [pushed] / [local] status (-n <count>, --json)
-  logs       Display recent AutoGit activity logs (-n <lines>)
+  diff       Show read-only working tree diff summary (--staged)
+  logs       Display recent AutoGit activity logs (-n <lines>, --grep <text>, --json)
   stats      Summarize commits, pushes, failures, and skipped files from logs (--json)
   config     Display configuration (--json) or update a setting (config set <key> <value>)
   ignore     Add pattern(s) to .autogitignore
@@ -817,6 +820,8 @@ func cmdLogs(ctx context.Context, workDir string, args []string, stdout io.Write
 	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	linesCount := fs.Int("n", 50, "number of recent log lines to display")
+	grep := fs.String("grep", "", "filter log lines containing text (case-insensitive)")
+	asJSON := fs.Bool("json", false, "output log lines as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -834,13 +839,64 @@ func cmdLogs(ctx context.Context, workDir string, args []string, stdout io.Write
 	if err != nil {
 		return err
 	}
+	if q := strings.ToLower(strings.TrimSpace(*grep)); q != "" {
+		filtered := make([]string, 0, len(lines))
+		for _, line := range lines {
+			if strings.Contains(strings.ToLower(line), q) {
+				filtered = append(filtered, line)
+			}
+		}
+		lines = filtered
+	}
+	if *asJSON {
+		if lines == nil {
+			lines = []string{}
+		}
+		return writeJSON(stdout, lines)
+	}
 	if len(lines) == 0 {
-		fmt.Fprintln(stdout, "No AutoGit logs recorded yet.")
+		fmt.Fprintln(stdout, "No matching AutoGit logs recorded.")
 		return nil
 	}
 	for _, line := range lines {
 		fmt.Fprintln(stdout, line)
 	}
+	return nil
+}
+
+func cmdDiff(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	staged := fs.Bool("staged", false, "show staged index diff summary instead of working tree")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	repo, err := git.Open(ctx, workDir)
+	if err != nil {
+		return err
+	}
+	gitArgs := []string{"diff", "--stat"}
+	if *staged {
+		gitArgs = []string{"diff", "--cached", "--stat"}
+	}
+	cmd := exec.CommandContext(ctx, "git", gitArgs...)
+	cmd.Dir = repo.Root
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("git diff: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	text := strings.TrimSpace(string(out))
+	if text == "" {
+		if *staged {
+			fmt.Fprintln(stdout, "No staged changes.")
+		} else {
+			fmt.Fprintln(stdout, "No unstaged changes.")
+		}
+		return nil
+	}
+	fmt.Fprintln(stdout, text)
 	return nil
 }
 

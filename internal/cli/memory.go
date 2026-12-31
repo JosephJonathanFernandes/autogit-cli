@@ -1009,6 +1009,8 @@ func cmdMemoryWorkflows(ctx context.Context, workDir string, args []string, stdo
 		return cmdMemoryWorkflowsRename(ctx, workDir, rest, stdout)
 	case "delete":
 		return cmdMemoryWorkflowsDelete(ctx, workDir, rest, stdout)
+	case "export":
+		return cmdMemoryWorkflowsExport(ctx, workDir, rest, stdout)
 	case "help", "--help", "-h":
 		fmt.Fprint(stdout, `RepoMemory Workflows (informational only; never auto-executed)
 
@@ -1019,6 +1021,7 @@ Actions:
   discover          Detect recurring command sequences (--repo, --min, --limit, --include-failed)
   list              List saved named workflows (--repo)
   show <name>       Display commands in a named workflow (--repo)
+  export <name>     Print a saved workflow as shell script or JSON (--format shell|json, --repo)
   create <name>     Save a named workflow (--ids <id1,id2,...>, --desc <text>, --repo)
   rename <old> <new>  Rename a saved workflow (--repo)
   delete <name>     Delete a saved workflow (--repo; keeps command history)
@@ -1028,7 +1031,7 @@ Actions:
 		if strings.HasPrefix(action, "-") {
 			return cmdMemoryWorkflowsDiscover(ctx, workDir, args, stdout)
 		}
-		return fmt.Errorf("unknown workflows action %q (expected discover, list, show, create, rename, delete)", action)
+		return fmt.Errorf("unknown workflows action %q (expected discover, list, show, export, create, rename, delete)", action)
 	}
 }
 
@@ -1256,6 +1259,50 @@ func cmdMemoryWorkflowsDelete(ctx context.Context, workDir string, args []string
 	return nil
 }
 
+func cmdMemoryWorkflowsExport(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory workflows export", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	repoSel := fs.String("repo", "", "target repository name or path")
+	format := fs.String("format", "shell", "export format: shell or json")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"repo": true, "format": true})); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: autogit memory workflows export <name> [--format shell|json] [--repo <name-or-path>]")
+	}
+
+	fmtName := strings.ToLower(strings.TrimSpace(*format))
+	if fmtName != "shell" && fmtName != "json" {
+		return fmt.Errorf("unsupported workflow export format %q (expected shell or json)", *format)
+	}
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	if repo == nil {
+		return fmt.Errorf("%w: workflow %q", memory.ErrNotFound, fs.Arg(0))
+	}
+
+	wd, err := store.GetWorkflowByName(ctx, repo.ID, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	if fmtName == "json" {
+		return writeJSON(stdout, wd)
+	}
+
+	fmt.Fprintf(stdout, "# Workflow: %s (%s)\n", wd.Workflow.Name, repo.DisplayName)
+	if wd.Workflow.Description != "" {
+		fmt.Fprintf(stdout, "# %s\n", wd.Workflow.Description)
+	}
+	for _, c := range wd.Commands {
+		fmt.Fprintln(stdout, c.Command)
+	}
+	return nil
+}
+
 func cmdMemoryInstallShell(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("memory install-shell", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -1336,8 +1383,23 @@ func cmdMemoryShellStatus(args []string, stdout io.Writer) error {
 	fs.SetOutput(io.Discard)
 	shellName := fs.String("shell", shell.DefaultShell(), "target shell: powershell, bash, or zsh")
 	profile := fs.String("profile", "", "shell profile path override")
+	allShells := fs.Bool("all", false, "show status for powershell, bash, and zsh")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+
+	if *allShells {
+		tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "SHELL\tINSTALLED\tSCRIPT\tPROFILE")
+		for _, sh := range []string{"powershell", "bash", "zsh"} {
+			st, err := shell.GetShellStatus(sh, shell.InstallOptions{})
+			if err != nil {
+				fmt.Fprintf(tw, "%s\terror\t-\t%v\n", sh, err)
+				continue
+			}
+			fmt.Fprintf(tw, "%s\t%v\t%v\t%s\n", st.Shell, st.HookInstalled, st.ScriptExists, st.ProfilePath)
+		}
+		return tw.Flush()
 	}
 
 	st, err := shell.GetShellStatus(*shellName, shell.InstallOptions{
