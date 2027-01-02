@@ -8,7 +8,7 @@
 
 Works on **Windows 11**, **Linux**, and **macOS** — with zero Node.js, Python, or Bash runtime dependencies.
 
-## Features (v1.1.0)
+## Features (v1.2.0)
 
 - **Smart Init Presets & Interactive Setup**: `autogit init --preset <go|node|python|strict>` or `autogit init --interactive` (`-i`).
 - **Recursive File Watching**: Powered by `fsnotify`, automatically tracks newly created subdirectories, modifications, deletions, and renames.
@@ -97,11 +97,11 @@ autogit stop
 | `autogit run [--confirm] [--dry-run]` | Manually trigger one cycle (or preview without modifying Git state) |
 | `autogit undo` | Safely undo the latest unpushed local commit (keeps file edits) |
 | `autogit sync` | Fetch remote, report ahead/behind, fast-forward pull if behind, push if ahead |
-| `autogit history [-n count] [--json]` | Display recent commits annotated with `[pushed]` or `[local]` |
+| `autogit history [-n count] [--grep <text>] [--json]` | Display recent commits annotated with `[pushed]` or `[local]` |
 | `autogit diff [--staged]` | Show read-only working tree (or staged index) diff summary |
 | `autogit logs [-n count] [--grep <text>] [--json]` | Display recent lines from `.git/autogit/autogit.log` (default: 50) |
 | `autogit stats [--json]` | Summarize commits, pushes, push failures, pauses, skipped sensitive files, and errors |
-| `autogit config [--json] \| [set <key> <value>]` | Display configuration/docs or update and validate a setting |
+| `autogit config [--json] \| [validate [--json]] \| [set <key> <value>]` | Display, validate, or update `.autogit.json` settings |
 | `autogit ignore <pattern> [pattern...]` | Append deduplicated pattern(s) to `.autogitignore` |
 | `autogit doctor [--json]` | Run preflight `[PASS]` / `[WARN]` / `[FAIL]` health checks |
 | `autogit repos <add\|remove\|list\|start-all\|stop-all> [path]` | Manage tracked repositories in `~/.autogit/repos.json` (`AUTOGIT_HOME` overrides location) |
@@ -170,6 +170,7 @@ autogit memory clear --yes
 | `autogit memory pins [--repo] [--json]` | List bookmarked commands for the current repo |
 | `autogit memory sessions [-n] [--repo] [--json]` | List terminal sessions and command counts for the current repo |
 | `autogit memory insights [-n] [--repo] [--json]` | Show slowest commands, failure hotspots, and peak activity hours |
+| `autogit memory trends [--days <n>] [--repo] [--json]` | Show daily command activity breakdown over the past N days |
 | `autogit memory compact [--json]` | Checkpoint WAL, `VACUUM`, and optimize `memory.db` |
 | `autogit memory overview [-n] [--json]` | Show global RepoMemory summary across all tracked repositories |
 | `autogit memory privacy-test <cmd> [--json]` | Dry-run secret redaction and exclusion rules without writing to SQLite |

@@ -2,6 +2,11 @@
 
 All notable changes to `autogit-cli` are documented in this file.
 
+## [1.2.0] - 2027-01-02
+- Added `autogit memory trends [--days <n>] [--repo] [--json]` for daily command activity summaries.
+- Added `autogit config validate [--json]` for non-destructive `.autogit.json` validation in scripts and CI.
+- Added `--grep <text>` subject filtering to `autogit history`.
+
 ## [1.1.0] - 2026-12-31
 - Added `autogit diff [--staged]` for read-only working tree and index diff summaries.
 - Added `--grep <text>` and `--json` flags to `autogit logs`.
