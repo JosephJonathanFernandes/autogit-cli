@@ -464,4 +464,19 @@ func TestCLIStatusAndDoctorJSON(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &valDoc); err != nil || valDoc["valid"] != true {
 		t.Fatalf("invalid config validate --json: %s (%v)", out.String(), err)
 	}
+
+	// ignore --list & logs --since
+	if code := Execute(ctx, []string{"ignore", "*.log"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf}); code != 0 {
+		t.Fatalf("ignore *.log failed: %s", errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Execute(ctx, []string{"ignore", "--list"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf}); code != 0 || !strings.Contains(out.String(), "*.log") {
+		t.Fatalf("ignore --list failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Execute(ctx, []string{"logs", "--since", "24h"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf}); code != 0 {
+		t.Fatalf("logs --since 24h failed: code=%d err=%q", code, errBuf.String())
+	}
 }

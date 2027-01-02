@@ -28,7 +28,7 @@ import (
 )
 
 // Version is the current AutoGit CLI version.
-const Version = "v1.2.0"
+const Version = "v1.3.0"
 
 // Options configures CLI execution (primarily for testing).
 type Options struct {
@@ -149,10 +149,10 @@ Commands:
   sync       Fetch remote, fast-forward if behind, and push if ahead
   history    Show recent commits with [pushed] / [local] status (-n <count>, --grep <text>, --json)
   diff       Show read-only working tree diff summary (--staged)
-  logs       Display recent AutoGit activity logs (-n <lines>, --grep <text>, --json)
+  logs       Display recent AutoGit activity logs (-n <lines>, --grep <text>, --since <dur|date>, --json)
   stats      Summarize commits, pushes, failures, and skipped files from logs (--json)
   config     Display configuration (--json), validate, or update a setting (config set <key> <value>)
-  ignore     Add pattern(s) to .autogitignore
+  ignore     Add pattern(s) to .autogitignore (or --list to view)
   doctor     Run preflight health checks for Git, config, remotes, and runner (--json)
   repos      Manage tracked repositories (add, remove, list, start-all, stop-all)
   dashboard  Show live status table across all registered repositories (--refresh <s>, --json)
@@ -831,8 +831,13 @@ func cmdLogs(ctx context.Context, workDir string, args []string, stdout io.Write
 	fs.SetOutput(io.Discard)
 	linesCount := fs.Int("n", 50, "number of recent log lines to display")
 	grep := fs.String("grep", "", "filter log lines containing text (case-insensitive)")
+	since := fs.String("since", "", "filter log lines since duration (e.g. 24h, 7d) or date (YYYY-MM-DD)")
 	asJSON := fs.Bool("json", false, "output log lines as JSON")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	sinceTime, err := parseSinceArg(*since)
+	if err != nil {
 		return err
 	}
 
@@ -848,6 +853,18 @@ func cmdLogs(ctx context.Context, workDir string, args []string, stdout io.Write
 	lines, err := logger.ReadRecent(runner.LogFilePath(gitDir), *linesCount)
 	if err != nil {
 		return err
+	}
+	if !sinceTime.IsZero() {
+		filtered := make([]string, 0, len(lines))
+		for _, line := range lines {
+			if len(line) >= 19 {
+				if ts, pErr := time.Parse("2006-01-02 15:04:05", line[:19]); pErr == nil && ts.Before(sinceTime.Local()) {
+					continue
+				}
+			}
+			filtered = append(filtered, line)
+		}
+		lines = filtered
 	}
 	if q := strings.ToLower(strings.TrimSpace(*grep)); q != "" {
 		filtered := make([]string, 0, len(lines))
@@ -991,14 +1008,35 @@ func cmdConfig(workDir string, args []string, stdout io.Writer) error {
 }
 
 func cmdIgnore(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
-	if len(args) == 0 {
-		return errors.New("usage: autogit ignore <pattern> [pattern...]")
+	fs := flag.NewFlagSet("ignore", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	listOnly := fs.Bool("list", false, "list patterns currently in .autogitignore")
+	if err := fs.Parse(args); err != nil {
+		return err
 	}
+
 	repo, err := git.Open(ctx, workDir)
 	if err != nil {
 		return err
 	}
-	added, err := git.AppendAutoGitIgnore(repo.Root, args)
+	if *listOnly {
+		patterns, err := git.LoadAutoGitIgnore(repo.Root)
+		if err != nil {
+			return err
+		}
+		if len(patterns) == 0 {
+			fmt.Fprintf(stdout, "No patterns in %s.\n", git.AutoGitIgnoreFile)
+			return nil
+		}
+		for _, p := range patterns {
+			fmt.Fprintln(stdout, p)
+		}
+		return nil
+	}
+	if fs.NArg() == 0 {
+		return errors.New("usage: autogit ignore [--list] <pattern> [pattern...]")
+	}
+	added, err := git.AppendAutoGitIgnore(repo.Root, fs.Args())
 	if err != nil {
 		return err
 	}

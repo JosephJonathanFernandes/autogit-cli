@@ -13,7 +13,7 @@ var topLevelCommands = []string{
 }
 
 var memorySubcommands = []string{
-	"recent", "search", "top", "stats", "repos", "show", "pin", "unpin",
+	"recent", "failed", "search", "top", "stats", "repos", "show", "pin", "unpin",
 	"pins", "sessions", "insights", "trends", "compact", "overview",
 	"privacy-test", "gc", "clear", "export", "import", "relocate",
 	"workflows", "pause", "resume", "prune", "check", "install-shell",

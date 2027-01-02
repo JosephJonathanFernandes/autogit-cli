@@ -33,6 +33,8 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Read
 	switch sub {
 	case "recent":
 		return cmdMemoryRecent(ctx, workDir, subArgs, stdout)
+	case "failed":
+		return cmdMemoryFailed(ctx, workDir, subArgs, stdout)
 	case "search":
 		return cmdMemorySearch(ctx, workDir, subArgs, stdout)
 	case "top":
@@ -93,7 +95,7 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Read
 		printMemoryUsage(stdout)
 		return nil
 	default:
-		return fmt.Errorf("unknown memory subcommand %q (expected recent, search, top, stats, repos, show, pin, unpin, pins, sessions, insights, trends, compact, overview, privacy-test, gc, clear, export, import, relocate, workflows, pause, resume, prune, check, install-shell, uninstall-shell, shell-status, capture)", sub)
+		return fmt.Errorf("unknown memory subcommand %q (expected recent, failed, search, top, stats, repos, show, pin, unpin, pins, sessions, insights, trends, compact, overview, privacy-test, gc, clear, export, import, relocate, workflows, pause, resume, prune, check, install-shell, uninstall-shell, shell-status, capture)", sub)
 	}
 }
 
@@ -105,6 +107,7 @@ Usage:
 
 Query & Management Subcommands:
   recent            Show recent commands for the current repo (-n, --success, --branch, --since, --repo)
+  failed            Show recent failed commands (exit != 0) for the current repo (-n, --branch, --since, --repo, --json)
   search <query>    Search commands in the current repo (-n, --success, --branch, --since, --repo | --all-repos, --rank, --nl)
   top               Show most frequent commands in the current repo (-n, --success, --branch, --repo)
   stats             Show command statistics for the current repo (--repo, --json)
@@ -191,6 +194,60 @@ func cmdMemoryRecent(ctx context.Context, workDir string, args []string, stdout 
 	}
 	if len(cmds) == 0 {
 		fmt.Fprintf(stdout, "No matching commands found in %s.\n", repo.DisplayName)
+		return nil
+	}
+	return writeCommandTable(stdout, cmds)
+}
+
+func cmdMemoryFailed(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory failed", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	limit := fs.Int("n", 20, "maximum commands to show")
+	limitLong := fs.Int("limit", 20, "maximum commands to show")
+	branch := fs.String("branch", "", "filter by Git branch")
+	since := fs.String("since", "", "filter commands since duration (e.g. 24h, 7d) or date (YYYY-MM-DD)")
+	repoSel := fs.String("repo", "", "target repository name or path")
+	asJSON := fs.Bool("json", false, "output results as JSON")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"n": true, "limit": true, "branch": true, "since": true, "repo": true})); err != nil {
+		return err
+	}
+	sinceTime, err := parseSinceArg(*since)
+	if err != nil {
+		return err
+	}
+	effLimit := resolveLimit(*limit, *limitLong, fs)
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	if repo == nil {
+		if *asJSON {
+			return writeJSON(stdout, []memory.Command{})
+		}
+		fmt.Fprintln(stdout, "No recorded commands for this repository yet.")
+		return nil
+	}
+
+	cmds, err := store.RecentCommands(ctx, repo.ID, memory.ListOptions{
+		Limit:      effLimit,
+		FailedOnly: true,
+		Branch:     *branch,
+		Since:      sinceTime,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		if cmds == nil {
+			cmds = []memory.Command{}
+		}
+		return writeJSON(stdout, cmds)
+	}
+	if len(cmds) == 0 {
+		fmt.Fprintf(stdout, "No failed commands found in %s.\n", repo.DisplayName)
 		return nil
 	}
 	return writeCommandTable(stdout, cmds)

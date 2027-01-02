@@ -734,4 +734,13 @@ func TestCLIMemoryGlobalSearchOverviewAndPrivacyTest(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &trends); err != nil || len(trends) == 0 {
 		t.Fatalf("invalid trends --json: %s (%v)", out, err)
 	}
+
+	// memory failed --json
+	if code, _, errStr := run(repoA, "memory", "capture", "--cwd", repoA, "--command", "go build ./broken", "--exit-code", "2", "--session-id", "sf"); code != 0 {
+		t.Fatalf("capture failed cmd failed: %s", errStr)
+	}
+	code, out, errStr = run(repoA, "memory", "failed", "--json")
+	if code != 0 || !strings.Contains(out, "go build ./broken") {
+		t.Fatalf("memory failed --json failed (code=%d, err=%s): %s", code, errStr, out)
+	}
 }
