@@ -92,6 +92,7 @@ type IngestResult struct {
 type ListOptions struct {
 	Limit       int
 	SuccessOnly bool
+	FailedOnly  bool
 	Branch      string
 	SessionID   string
 	Since       time.Time

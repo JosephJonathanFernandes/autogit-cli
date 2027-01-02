@@ -426,6 +426,10 @@ func TestFailedCommandsMultilineAndTruncation(t *testing.T) {
 	if err != nil || len(okOnly) != 1 || okOnly[0].ExitCode != 0 {
 		t.Fatalf("expected 1 successful command, got %+v (err=%v)", okOnly, err)
 	}
+	failOnly, err := store.RecentCommands(ctx, resOK.Repository.ID, ListOptions{Limit: 10, FailedOnly: true})
+	if err != nil || len(failOnly) != 1 || failOnly[0].ExitCode == 0 {
+		t.Fatalf("expected 1 failed command, got %+v (err=%v)", failOnly, err)
+	}
 }
 
 func TestDuplicateCaptureSuppression(t *testing.T) {

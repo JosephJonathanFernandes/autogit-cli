@@ -521,6 +521,8 @@ func (s *SQLiteStore) RecentCommands(ctx context.Context, repoID int64, opts Lis
 	args := []any{repoID}
 	if opts.SuccessOnly {
 		clauses = append(clauses, "exit_code = 0")
+	} else if opts.FailedOnly {
+		clauses = append(clauses, "exit_code <> 0")
 	}
 	if branch := strings.TrimSpace(opts.Branch); branch != "" {
 		clauses = append(clauses, "branch = ?")
