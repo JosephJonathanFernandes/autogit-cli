@@ -2,6 +2,11 @@
 
 All notable changes to `autogit-cli` are documented in this file.
 
+## [1.3.0] - 2027-01-02
+- Added `autogit memory failed` (`FailedOnly` filter in `memory.ListOptions`) to inspect recent non-zero exit commands.
+- Added `autogit logs --since <duration|date>` time-window filtering.
+- Added `autogit ignore --list` to inspect `.autogitignore` patterns without modifying the file.
+
 ## [1.2.0] - 2027-01-02
 - Added `autogit memory trends [--days <n>] [--repo] [--json]` for daily command activity summaries.
 - Added `autogit config validate [--json]` for non-destructive `.autogit.json` validation in scripts and CI.
