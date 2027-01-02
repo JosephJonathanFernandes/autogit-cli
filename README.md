@@ -8,7 +8,7 @@
 
 Works on **Windows 11**, **Linux**, and **macOS** — with zero Node.js, Python, or Bash runtime dependencies.
 
-## Features (v1.4.0)
+## Features (v1.5.0)
 
 - **Smart Init Presets & Interactive Setup**: `autogit init --preset <go|node|python|strict>` or `autogit init --interactive` (`-i`).
 - **Recursive File Watching**: Powered by `fsnotify`, automatically tracks newly created subdirectories, modifications, deletions, and renames.
@@ -166,6 +166,7 @@ autogit memory clear --yes
 | `autogit memory stats [--repo]` | Aggregate counts, unique commands, sessions, and top branches |
 | `autogit memory repos` | List all tracked repositories and command counts |
 | `autogit memory show <id> [--repo] [--json]` | Display full details for a command ID (strictly repo-scoped) |
+| `autogit memory pick [--pins] [-n] [--repo]` | Interactively pick a recent or pinned command to print (never auto-executes) |
 | `autogit memory pin <id> [--label <text>] [--note <text>] [--repo]` | Bookmark an important command inside the current repo |
 | `autogit memory unpin <id> [--repo]` | Remove a command bookmark |
 | `autogit memory pins [--repo] [--json]` | List bookmarked commands for the current repo |

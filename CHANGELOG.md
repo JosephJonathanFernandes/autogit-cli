@@ -2,6 +2,10 @@
 
 All notable changes to `autogit-cli` are documented in this file.
 
+## [1.5.0] - 2027-01-02
+- Added `autogit memory pick [--pins] [-n] [--repo]` interactive command picker (prints selection; never auto-executes).
+- Added Scoop (`packaging/scoop/autogit.json`) and Homebrew (`packaging/homebrew/autogit.rb`) distribution manifests.
+
 ## [1.4.0] - 2027-01-02
 - Added `autogit memory branches [--repo] [--json]` (`ListBranchSummaries`) for per-branch command activity.
 - Added `--since <duration|date>` filtering to `autogit memory top`.
