@@ -753,4 +753,16 @@ func TestCLIMemoryGlobalSearchOverviewAndPrivacyTest(t *testing.T) {
 	if code != 0 || !strings.Contains(out, `"main"`) {
 		t.Fatalf("memory branches --json failed (code=%d, err=%s): %s", code, errStr, out)
 	}
+
+	// memory pick (select item 1)
+	var pickOut, pickErr bytes.Buffer
+	pickCode := Execute(ctx, []string{"memory", "pick", "-n", "5"}, Options{
+		WorkDir: repoA,
+		Stdin:   strings.NewReader("1\n"),
+		Stdout:  &pickOut,
+		Stderr:  &pickErr,
+	})
+	if pickCode != 0 || !strings.Contains(pickOut.String(), "Select [1-") {
+		t.Fatalf("memory pick failed (code=%d, err=%s): %s", pickCode, pickErr.String(), pickOut.String())
+	}
 }

@@ -45,6 +45,8 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Read
 		return cmdMemoryRepos(ctx, workDir, subArgs, stdout)
 	case "show":
 		return cmdMemoryShow(ctx, workDir, subArgs, stdout)
+	case "pick":
+		return cmdMemoryPick(ctx, workDir, subArgs, stdin, stdout)
 	case "pin":
 		return cmdMemoryPin(ctx, workDir, subArgs, stdout)
 	case "unpin":
@@ -97,7 +99,7 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Read
 		printMemoryUsage(stdout)
 		return nil
 	default:
-		return fmt.Errorf("unknown memory subcommand %q (expected recent, failed, search, top, stats, repos, show, pin, unpin, pins, sessions, branches, insights, trends, compact, overview, privacy-test, gc, clear, export, import, relocate, workflows, pause, resume, prune, check, install-shell, uninstall-shell, shell-status, capture)", sub)
+		return fmt.Errorf("unknown memory subcommand %q (expected recent, failed, search, top, stats, repos, show, pick, pin, unpin, pins, sessions, branches, insights, trends, compact, overview, privacy-test, gc, clear, export, import, relocate, workflows, pause, resume, prune, check, install-shell, uninstall-shell, shell-status, capture)", sub)
 	}
 }
 
@@ -115,6 +117,7 @@ Query & Management Subcommands:
   stats             Show command statistics for the current repo (--repo, --json)
   repos             List all repositories tracked by RepoMemory (--json)
   show <id>         Show full details for a single command ID (--repo, --json)
+  pick              Interactively pick a recent or pinned command to print (--pins, -n, --repo)
   pin <id>          Bookmark a command inside the current repo (--label, --note, --repo)
   unpin <id>        Remove a command bookmark (--repo)
   pins              List bookmarked commands for the current repo (--repo, --json)
@@ -617,6 +620,66 @@ func cmdMemoryShow(ctx context.Context, workDir string, args []string, stdout io
 	}
 	fmt.Fprintln(stdout, "Command:")
 	fmt.Fprintln(stdout, c.Command)
+	return nil
+}
+
+func cmdMemoryPick(ctx context.Context, workDir string, args []string, stdin io.Reader, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory pick", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	limit := fs.Int("n", 15, "maximum commands to list")
+	pinsOnly := fs.Bool("pins", false, "pick from pinned commands instead of recent history")
+	repoSel := fs.String("repo", "", "target repository name or path")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"n": true, "repo": true})); err != nil {
+		return err
+	}
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	if repo == nil {
+		fmt.Fprintln(stdout, "No recorded commands for this repository yet.")
+		return nil
+	}
+
+	var choices []memory.Command
+	if *pinsOnly {
+		pins, err := store.ListPinnedCommands(ctx, repo.ID)
+		if err != nil {
+			return err
+		}
+		for _, p := range pins {
+			choices = append(choices, p.Command)
+		}
+	} else {
+		cmds, err := store.RecentCommands(ctx, repo.ID, memory.ListOptions{Limit: *limit})
+		if err != nil {
+			return err
+		}
+		choices = cmds
+	}
+
+	if len(choices) == 0 {
+		fmt.Fprintf(stdout, "No commands available to pick in %s.\n", repo.DisplayName)
+		return nil
+	}
+
+	for i, c := range choices {
+		fmt.Fprintf(stdout, "%2d) [exit=%d] %s\n", i+1, c.ExitCode, summarizeCommand(c.Command, 80))
+	}
+	fmt.Fprintf(stdout, "Select [1-%d] (or q to cancel): ", len(choices))
+	reader := bufio.NewReader(stdin)
+	line, _ := reader.ReadString('\n')
+	ans := strings.TrimSpace(line)
+	if ans == "" || strings.EqualFold(ans, "q") {
+		return nil
+	}
+	idx, err := strconv.Atoi(ans)
+	if err != nil || idx < 1 || idx > len(choices) {
+		return fmt.Errorf("invalid selection %q", ans)
+	}
+	fmt.Fprintln(stdout, choices[idx-1].Command)
 	return nil
 }
 

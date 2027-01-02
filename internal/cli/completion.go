@@ -13,11 +13,11 @@ var topLevelCommands = []string{
 }
 
 var memorySubcommands = []string{
-	"recent", "failed", "search", "top", "stats", "repos", "show", "pin", "unpin",
-	"pins", "sessions", "branches", "insights", "trends", "compact", "overview",
-	"privacy-test", "gc", "clear", "export", "import", "relocate",
-	"workflows", "pause", "resume", "prune", "check", "install-shell",
-	"uninstall-shell", "shell-status", "help",
+	"recent", "failed", "search", "top", "stats", "repos", "show", "pick",
+	"pin", "unpin", "pins", "sessions", "branches", "insights", "trends",
+	"compact", "overview", "privacy-test", "gc", "clear", "export",
+	"import", "relocate", "workflows", "pause", "resume", "prune", "check",
+	"install-shell", "uninstall-shell", "shell-status", "help",
 }
 
 var workflowActions = []string{
