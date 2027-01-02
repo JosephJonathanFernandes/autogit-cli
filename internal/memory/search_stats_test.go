@@ -272,4 +272,14 @@ func TestSearchRankedAndNaturalLanguage(t *testing.T) {
 	if len(nlMigrate) == 0 || nlMigrate[0].Command != "alembic upgrade head" {
 		t.Fatalf("expected NL migration query to match alembic upgrade head, got %+v", nlMigrate)
 	}
+
+	branches, err := store.ListBranchSummaries(ctx, rA.ID)
+	if err != nil || len(branches) != 1 || branches[0].Branch != "main" || branches[0].CommandCount != 5 {
+		t.Fatalf("unexpected ListBranchSummaries: %+v (err=%v)", branches, err)
+	}
+
+	recentTop, err := store.TopCommands(ctx, rA.ID, ListOptions{Limit: 5, Since: now.Add(-1 * time.Hour)})
+	if err != nil || len(recentTop) == 0 || recentTop[0].Command != "go test ./..." {
+		t.Fatalf("unexpected TopCommands(Since): %+v (err=%v)", recentTop, err)
+	}
 }

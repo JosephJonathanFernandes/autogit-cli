@@ -61,6 +61,10 @@ func (s *SQLiteStore) TopCommands(ctx context.Context, repoID int64, opts ListOp
 		clauses = append(clauses, "branch = ?")
 		args = append(args, b)
 	}
+	if !opts.Since.IsZero() {
+		clauses = append(clauses, "timestamp >= ?")
+		args = append(args, opts.Since.UTC().Format(time.RFC3339Nano))
+	}
 	args = append(args, limit)
 
 	query := fmt.Sprintf(`
@@ -247,4 +251,51 @@ func (s *SQLiteStore) ClearRepositoryCommands(ctx context.Context, repoID int64)
 		return 0, fmt.Errorf("commit clear repository tx: %w", err)
 	}
 	return deleted, nil
+}
+
+// BranchSummary summarizes command activity per branch inside a single repository.
+type BranchSummary struct {
+	Branch        string    `json:"branch"`
+	CommandCount  int       `json:"command_count"`
+	SuccessCount  int       `json:"success_count"`
+	FailureCount  int       `json:"failure_count"`
+	LastCommandAt time.Time `json:"last_command_at"`
+}
+
+// ListBranchSummaries returns all branches seen in repoID's command history, ordered by most recent activity.
+func (s *SQLiteStore) ListBranchSummaries(ctx context.Context, repoID int64) ([]BranchSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT
+			CASE WHEN branch = '' THEN '(unknown)' ELSE branch END AS b,
+			COUNT(*) AS cnt,
+			SUM(CASE WHEN exit_code = 0 THEN 1 ELSE 0 END) AS ok_cnt,
+			SUM(CASE WHEN exit_code <> 0 THEN 1 ELSE 0 END) AS fail_cnt,
+			MAX(timestamp) AS last_ts
+		FROM commands
+		WHERE repo_id = ?
+		GROUP BY b
+		ORDER BY last_ts DESC, cnt DESC
+	`, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("list branch summaries: %w", err)
+	}
+	defer rows.Close()
+
+	var out []BranchSummary
+	for rows.Next() {
+		var bs BranchSummary
+		var lastStr string
+		if err := rows.Scan(&bs.Branch, &bs.CommandCount, &bs.SuccessCount, &bs.FailureCount, &lastStr); err != nil {
+			return nil, fmt.Errorf("scan branch summary: %w", err)
+		}
+		bs.LastCommandAt = parseTime(lastStr)
+		out = append(out, bs)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate branch summaries: %w", err)
+	}
+	return out, nil
 }
