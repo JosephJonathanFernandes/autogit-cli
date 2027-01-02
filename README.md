@@ -8,7 +8,7 @@
 
 Works on **Windows 11**, **Linux**, and **macOS** — with zero Node.js, Python, or Bash runtime dependencies.
 
-## Features (v1.3.0)
+## Features (v1.4.0)
 
 - **Smart Init Presets & Interactive Setup**: `autogit init --preset <go|node|python|strict>` or `autogit init --interactive` (`-i`).
 - **Recursive File Watching**: Powered by `fsnotify`, automatically tracks newly created subdirectories, modifications, deletions, and renames.
@@ -101,7 +101,7 @@ autogit stop
 | `autogit diff [--staged]` | Show read-only working tree (or staged index) diff summary |
 | `autogit logs [-n count] [--grep <text>] [--since <dur\|date>] [--json]` | Display recent lines from `.git/autogit/autogit.log` (default: 50) |
 | `autogit stats [--json]` | Summarize commits, pushes, push failures, pauses, skipped sensitive files, and errors |
-| `autogit config [--json] \| [validate [--json]] \| [set <key> <value>]` | Display, validate, or update `.autogit.json` settings |
+| `autogit config [--json] \| [validate [--json]] \| [reset [--yes]] \| [set <key> <value>]` | Display, validate, reset, or update `.autogit.json` settings |
 | `autogit ignore [--list] <pattern> [pattern...]` | Append deduplicated pattern(s) to `.autogitignore` or list them |
 | `autogit doctor [--json]` | Run preflight `[PASS]` / `[WARN]` / `[FAIL]` health checks |
 | `autogit repos <add\|remove\|list\|start-all\|stop-all> [path]` | Manage tracked repositories in `~/.autogit/repos.json` (`AUTOGIT_HOME` overrides location) |
@@ -162,7 +162,7 @@ autogit memory clear --yes
 | `autogit memory recent [-n] [--success] [--branch] [--since] [--repo]` | Show recent commands for the current Git repo |
 | `autogit memory failed [-n] [--branch] [--since] [--repo] [--json]` | Show recent failed commands (`exit_code != 0`) for the current Git repo |
 | `autogit memory search <query> [-n] [--success] [--branch] [--repo \| --all-repos] [--rank] [--nl]` | FTS5 + `LIKE` fallback search with optional cross-repo opt-in, ranking, and local NL expansion |
-| `autogit memory top [-n] [--success] [--branch] [--repo]` | Most frequently run commands with success/fail counts and avg duration |
+| `autogit memory top [-n] [--success] [--branch] [--since] [--repo]` | Most frequently run commands with success/fail counts and avg duration |
 | `autogit memory stats [--repo]` | Aggregate counts, unique commands, sessions, and top branches |
 | `autogit memory repos` | List all tracked repositories and command counts |
 | `autogit memory show <id> [--repo] [--json]` | Display full details for a command ID (strictly repo-scoped) |
@@ -170,6 +170,7 @@ autogit memory clear --yes
 | `autogit memory unpin <id> [--repo]` | Remove a command bookmark |
 | `autogit memory pins [--repo] [--json]` | List bookmarked commands for the current repo |
 | `autogit memory sessions [-n] [--repo] [--json]` | List terminal sessions and command counts for the current repo |
+| `autogit memory branches [--repo] [--json]` | List Git branches seen in command history with success/fail counts |
 | `autogit memory insights [-n] [--repo] [--json]` | Show slowest commands, failure hotspots, and peak activity hours |
 | `autogit memory trends [--days <n>] [--repo] [--json]` | Show daily command activity breakdown over the past N days |
 | `autogit memory compact [--json]` | Checkpoint WAL, `VACUUM`, and optimize `memory.db` |

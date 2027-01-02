@@ -2,6 +2,11 @@
 
 All notable changes to `autogit-cli` are documented in this file.
 
+## [1.4.0] - 2027-01-02
+- Added `autogit memory branches [--repo] [--json]` (`ListBranchSummaries`) for per-branch command activity.
+- Added `--since <duration|date>` filtering to `autogit memory top`.
+- Added `autogit config reset [--yes]` to restore `.autogit.json` to safe defaults.
+
 ## [1.3.0] - 2027-01-02
 - Added `autogit memory failed` (`FailedOnly` filter in `memory.ListOptions`) to inspect recent non-zero exit commands.
 - Added `autogit logs --since <duration|date>` time-window filtering.
