@@ -743,4 +743,14 @@ func TestCLIMemoryGlobalSearchOverviewAndPrivacyTest(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "go build ./broken") {
 		t.Fatalf("memory failed --json failed (code=%d, err=%s): %s", code, errStr, out)
 	}
+
+	code, out, errStr = run(repoA, "memory", "top", "--since", "7d", "--json")
+	if code != 0 || !strings.Contains(out, "docker compose up") {
+		t.Fatalf("memory top --since 7d failed (code=%d, err=%s): %s", code, errStr, out)
+	}
+
+	code, out, errStr = run(repoA, "memory", "branches", "--json")
+	if code != 0 || !strings.Contains(out, `"main"`) {
+		t.Fatalf("memory branches --json failed (code=%d, err=%s): %s", code, errStr, out)
+	}
 }

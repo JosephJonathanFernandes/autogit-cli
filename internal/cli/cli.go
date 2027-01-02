@@ -28,7 +28,7 @@ import (
 )
 
 // Version is the current AutoGit CLI version.
-const Version = "v1.3.0"
+const Version = "v1.4.0"
 
 // Options configures CLI execution (primarily for testing).
 type Options struct {
@@ -90,7 +90,7 @@ func Execute(ctx context.Context, args []string, opts Options) int {
 	case "logs":
 		err = cmdLogs(ctx, opts.WorkDir, cmdArgs, stdout)
 	case "config":
-		err = cmdConfig(opts.WorkDir, cmdArgs, stdout)
+		err = cmdConfig(opts.WorkDir, cmdArgs, stdin, stdout)
 	case "ignore":
 		err = cmdIgnore(ctx, opts.WorkDir, cmdArgs, stdout)
 	case "stats":
@@ -151,7 +151,7 @@ Commands:
   diff       Show read-only working tree diff summary (--staged)
   logs       Display recent AutoGit activity logs (-n <lines>, --grep <text>, --since <dur|date>, --json)
   stats      Summarize commits, pushes, failures, and skipped files from logs (--json)
-  config     Display configuration (--json), validate, or update a setting (config set <key> <value>)
+  config     Display configuration (--json), validate, reset, or update a setting (config set <key> <value>)
   ignore     Add pattern(s) to .autogitignore (or --list to view)
   doctor     Run preflight health checks for Git, config, remotes, and runner (--json)
   repos      Manage tracked repositories (add, remove, list, start-all, stop-all)
@@ -927,10 +927,35 @@ func cmdDiff(ctx context.Context, workDir string, args []string, stdout io.Write
 	return nil
 }
 
-func cmdConfig(workDir string, args []string, stdout io.Writer) error {
+func cmdConfig(workDir string, args []string, stdin io.Reader, stdout io.Writer) error {
 	cfgPath := filepath.Join(workDir, config.DefaultFileName)
 	asJSON := false
-	if len(args) >= 1 && args[0] == "validate" {
+	if len(args) >= 1 && args[0] == "reset" {
+		yes := false
+		for _, a := range args[1:] {
+			if a == "--yes" || a == "-y" {
+				yes = true
+			} else {
+				return errors.New("usage: autogit config reset [--yes]")
+			}
+		}
+		if !yes {
+			fmt.Fprintf(stdout, "Reset %s to default settings? [y/N]: ", cfgPath)
+			reader := bufio.NewReader(stdin)
+			line, _ := reader.ReadString('\n')
+			ans := strings.ToLower(strings.TrimSpace(line))
+			if ans != "y" && ans != "yes" {
+				fmt.Fprintln(stdout, "Cancelled; configuration unchanged.")
+				return nil
+			}
+		}
+		def := config.Default()
+		if err := def.Save(cfgPath); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Reset %s to default settings.\n", cfgPath)
+		return nil
+	} else if len(args) >= 1 && args[0] == "validate" {
 		jsonOut := len(args) == 2 && args[1] == "--json"
 		if len(args) > 2 || (len(args) == 2 && !jsonOut) {
 			return errors.New("usage: autogit config validate [--json]")

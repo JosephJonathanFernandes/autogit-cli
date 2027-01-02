@@ -479,4 +479,9 @@ func TestCLIStatusAndDoctorJSON(t *testing.T) {
 	if code := Execute(ctx, []string{"logs", "--since", "24h"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf}); code != 0 {
 		t.Fatalf("logs --since 24h failed: code=%d err=%q", code, errBuf.String())
 	}
+
+	// config reset --yes
+	if code := Execute(ctx, []string{"config", "reset", "--yes"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf}); code != 0 {
+		t.Fatalf("config reset --yes failed: code=%d err=%q", code, errBuf.String())
+	}
 }
