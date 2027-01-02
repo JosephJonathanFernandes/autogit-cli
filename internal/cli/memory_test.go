@@ -725,4 +725,13 @@ func TestCLIMemoryGlobalSearchOverviewAndPrivacyTest(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "powershell") || !strings.Contains(out, "bash") || !strings.Contains(out, "zsh") {
 		t.Fatalf("shell-status --all failed (code=%d, err=%s):\n%s", code, errStr, out)
 	}
+
+	code, out, errStr = run(repoA, "memory", "trends", "--days", "7", "--json")
+	if code != 0 {
+		t.Fatalf("trends --json failed (code=%d, err=%s): %s", code, errStr, out)
+	}
+	var trends []memory.DailyTrend
+	if err := json.Unmarshal([]byte(out), &trends); err != nil || len(trends) == 0 {
+		t.Fatalf("invalid trends --json: %s (%v)", out, err)
+	}
 }

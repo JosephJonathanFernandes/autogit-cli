@@ -447,4 +447,21 @@ func TestCLIStatusAndDoctorJSON(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &logLines); err != nil {
 		t.Fatalf("invalid logs --json: %s (%v)", out.String(), err)
 	}
+
+	// config validate (fails before init, succeeds after init)
+	if code := Execute(ctx, []string{"config", "validate"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf}); code == 0 {
+		t.Fatal("expected config validate to fail when .autogit.json is missing")
+	}
+	if code := Execute(ctx, []string{"init"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf}); code != 0 {
+		t.Fatalf("init failed: %s", errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Execute(ctx, []string{"config", "validate", "--json"}, Options{WorkDir: repoDir, Stdout: &out, Stderr: &errBuf}); code != 0 {
+		t.Fatalf("config validate --json failed: %s", errBuf.String())
+	}
+	var valDoc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &valDoc); err != nil || valDoc["valid"] != true {
+		t.Fatalf("invalid config validate --json: %s (%v)", out.String(), err)
+	}
 }

@@ -28,7 +28,7 @@ import (
 )
 
 // Version is the current AutoGit CLI version.
-const Version = "v1.1.0"
+const Version = "v1.2.0"
 
 // Options configures CLI execution (primarily for testing).
 type Options struct {
@@ -147,11 +147,11 @@ Commands:
   run        Manually execute one cycle (--confirm, --dry-run)
   undo       Safely undo the latest unpushed local commit (keeps file edits)
   sync       Fetch remote, fast-forward if behind, and push if ahead
-  history    Show recent commits with [pushed] / [local] status (-n <count>, --json)
+  history    Show recent commits with [pushed] / [local] status (-n <count>, --grep <text>, --json)
   diff       Show read-only working tree diff summary (--staged)
   logs       Display recent AutoGit activity logs (-n <lines>, --grep <text>, --json)
   stats      Summarize commits, pushes, failures, and skipped files from logs (--json)
-  config     Display configuration (--json) or update a setting (config set <key> <value>)
+  config     Display configuration (--json), validate, or update a setting (config set <key> <value>)
   ignore     Add pattern(s) to .autogitignore
   doctor     Run preflight health checks for Git, config, remotes, and runner (--json)
   repos      Manage tracked repositories (add, remove, list, start-all, stop-all)
@@ -391,6 +391,7 @@ func cmdHistory(ctx context.Context, workDir string, args []string, stdout io.Wr
 	fs := flag.NewFlagSet("history", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	limit := fs.Int("n", 15, "number of recent commits to display")
+	grep := fs.String("grep", "", "filter commit subjects containing text (case-insensitive)")
 	asJSON := fs.Bool("json", false, "output history as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -415,6 +416,15 @@ func cmdHistory(ctx context.Context, workDir string, args []string, stdout io.Wr
 	entries, err := repo.RecentHistory(ctx, remote, branch, *limit)
 	if err != nil {
 		return err
+	}
+	if q := strings.ToLower(strings.TrimSpace(*grep)); q != "" {
+		filtered := make([]git.HistoryEntry, 0, len(entries))
+		for _, e := range entries {
+			if strings.Contains(strings.ToLower(e.Subject), q) {
+				filtered = append(filtered, e)
+			}
+		}
+		entries = filtered
 	}
 	if *asJSON {
 		if entries == nil {
@@ -903,11 +913,35 @@ func cmdDiff(ctx context.Context, workDir string, args []string, stdout io.Write
 func cmdConfig(workDir string, args []string, stdout io.Writer) error {
 	cfgPath := filepath.Join(workDir, config.DefaultFileName)
 	asJSON := false
-	if len(args) == 1 && args[0] == "--json" {
+	if len(args) >= 1 && args[0] == "validate" {
+		jsonOut := len(args) == 2 && args[1] == "--json"
+		if len(args) > 2 || (len(args) == 2 && !jsonOut) {
+			return errors.New("usage: autogit config validate [--json]")
+		}
+		_, err := config.Load(cfgPath)
+		if jsonOut {
+			_ = writeJSON(stdout, map[string]any{
+				"path":  cfgPath,
+				"valid": err == nil,
+				"error": func() string {
+					if err != nil {
+						return err.Error()
+					}
+					return ""
+				}(),
+			})
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "%s is valid.\n", cfgPath)
+		return nil
+	} else if len(args) == 1 && args[0] == "--json" {
 		asJSON = true
 	} else if len(args) > 0 {
 		if args[0] != "set" || len(args) != 3 {
-			return errors.New("usage: autogit config [--json] | autogit config set <key> <value>")
+			return errors.New("usage: autogit config [--json] | autogit config validate [--json] | autogit config set <key> <value>")
 		}
 		cfg, err := config.Load(cfgPath)
 		if err != nil {

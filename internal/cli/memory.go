@@ -53,6 +53,8 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Read
 		return cmdMemorySessions(ctx, workDir, subArgs, stdout)
 	case "insights":
 		return cmdMemoryInsights(ctx, workDir, subArgs, stdout)
+	case "trends":
+		return cmdMemoryTrends(ctx, workDir, subArgs, stdout)
 	case "compact":
 		return cmdMemoryCompact(ctx, workDir, subArgs, stdout)
 	case "overview":
@@ -91,7 +93,7 @@ func cmdMemory(ctx context.Context, workDir string, args []string, stdin io.Read
 		printMemoryUsage(stdout)
 		return nil
 	default:
-		return fmt.Errorf("unknown memory subcommand %q (expected recent, search, top, stats, repos, show, pin, unpin, pins, sessions, insights, compact, overview, privacy-test, gc, clear, export, import, relocate, workflows, pause, resume, prune, check, install-shell, uninstall-shell, shell-status, capture)", sub)
+		return fmt.Errorf("unknown memory subcommand %q (expected recent, search, top, stats, repos, show, pin, unpin, pins, sessions, insights, trends, compact, overview, privacy-test, gc, clear, export, import, relocate, workflows, pause, resume, prune, check, install-shell, uninstall-shell, shell-status, capture)", sub)
 	}
 }
 
@@ -113,6 +115,7 @@ Query & Management Subcommands:
   pins              List bookmarked commands for the current repo (--repo, --json)
   sessions          List terminal sessions for the current repo (-n, --repo, --json)
   insights          Show slowest commands, failure hotspots, and active hours (--repo, -n, --json)
+  trends            Show daily command activity breakdown (--days <n>, --repo, --json)
   compact           Checkpoint WAL, VACUUM, and optimize memory.db (--json)
   overview          Show global RepoMemory summary across all tracked repositories (-n, --json)
   privacy-test <cmd> Dry-run secret redaction and exclusion rules without storing (--json)
@@ -1666,6 +1669,49 @@ func cmdMemoryInsights(ctx context.Context, workDir string, args []string, stdou
 		fmt.Fprintf(stdout, "\nPeak activity hour: %02d:00 (%d command(s))\n", peakHour, peakCount)
 	}
 	return nil
+}
+
+func cmdMemoryTrends(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("memory trends", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	days := fs.Int("days", 14, "number of past days to summarize")
+	repoSel := fs.String("repo", "", "target repository name or path")
+	asJSON := fs.Bool("json", false, "output results as JSON")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"days": true, "repo": true})); err != nil {
+		return err
+	}
+
+	store, repo, err := openMemoryStoreAndRepo(ctx, workDir, *repoSel)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	if repo == nil {
+		if *asJSON {
+			return writeJSON(stdout, []memory.DailyTrend{})
+		}
+		fmt.Fprintln(stdout, "No recorded commands for this repository yet.")
+		return nil
+	}
+
+	trends, err := store.RepositoryTrends(ctx, repo.ID, *days)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(stdout, trends)
+	}
+	if len(trends) == 0 {
+		fmt.Fprintf(stdout, "No commands recorded in %s over the past %d day(s).\n", repo.DisplayName, *days)
+		return nil
+	}
+
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "DATE\tTOTAL\tOK\tFAIL\tUNIQUE")
+	for _, tr := range trends {
+		fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\n", tr.Date, tr.TotalCommands, tr.SuccessCount, tr.FailureCount, tr.UniqueCommands)
+	}
+	return tw.Flush()
 }
 
 func cmdMemoryCompact(ctx context.Context, workDir string, args []string, stdout io.Writer) error {
