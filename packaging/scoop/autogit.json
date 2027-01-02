@@ -1,0 +1,22 @@
+{
+  "version": "1.5.0",
+  "description": "Safe automatic Git add, commit & push runner with optional local RepoMemory",
+  "homepage": "https://github.com/JosephJonathanFernandes/autogit-cli",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/JosephJonathanFernandes/autogit-cli/releases/download/v1.5.0/autogit-v1.5.0-windows-amd64.zip",
+      "extract_dir": "autogit-v1.5.0-windows-amd64"
+    }
+  },
+  "bin": "autogit.exe",
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/JosephJonathanFernandes/autogit-cli/releases/download/v$version/autogit-v$version-windows-amd64.zip",
+        "extract_dir": "autogit-v$version-windows-amd64"
+      }
+    }
+  }
+}
